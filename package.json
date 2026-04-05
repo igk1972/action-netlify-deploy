@@ -7,9 +7,9 @@
   "scripts": {
     "build": "esbuild src/main.ts --bundle --platform=node --target=node24 --format=cjs --outfile=dist/index.js",
     "typecheck": "tsc --noEmit",
-    "format": "biome format --write src/ __tests__/",
-    "format-check": "biome format src/ __tests__/",
-    "lint": "biome check src/ __tests__/",
+    "format": "biome format --write src/ tests/",
+    "format-check": "biome format src/ tests/",
+    "lint": "biome check src/ tests/",
     "test": "jest",
     "all": "npm run build && npm run format && npm run lint && npm run typecheck && npm test"
   },
@@ -23,10 +23,10 @@
   "dependencies": {
     "@actions/core": "^3.0.0",
     "@actions/github": "^9.0.0",
-    "fflate": "0.8.2"
+    "fflate": "^0.8.2"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.4.10",
+    "@biomejs/biome": "^2.4.10",
     "@types/jest": "^30.0.0",
     "@types/node": "^24.0.0",
     "esbuild": "^0.28.0",
