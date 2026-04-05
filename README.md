@@ -91,6 +91,10 @@ jobs:
 | `NETLIFY_AUTH_TOKEN` | Yes | Netlify personal access token |
 | `NETLIFY_SITE_ID` | Yes | Netlify site API ID |
 
+## Acknowledgments
+
+Based on the original idea by [Ryo Ota](https://github.com/nwtgck/actions-netlify).
+
 ## License
 
 MIT
