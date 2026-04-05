@@ -1,0 +1,67 @@
+name: 'Netlify Deploy Action'
+description: 'Deploy static sites and functions to Netlify'
+author: 'Igor Kuznetsov'
+inputs:
+  publish-dir:
+    description: Publish directory
+    required: true
+  functions-dir:
+    description: Pre-built functions directory (must contain ready-to-deploy function files or directories)
+    required: false
+  deploy-message:
+    description: Custom deploy message for Netlify
+    required: false
+  github-token:
+    description: GitHub token
+    required: false
+  production-branch:
+      description: Production branch
+      required: false
+  production-deploy:
+      description: Indicate whether to deploy production build
+      required: false
+  enable-pull-request-comment:
+      description: Enable pull request comment
+      required: false
+  enable-commit-comment:
+    description: Enable commit comment
+    required: false
+  enable-commit-status:
+    description: Enable GitHub commit status
+    required: false
+  overwrites-pull-request-comment:
+    description: Overwrites pull request comment
+    required: false
+  alias:
+    description: Specifies the prefix for the deployment URL
+    required: false
+  enable-github-deployment:
+    description: Whether or not to deploy to GitHub
+    required: false
+  github-deployment-environment:
+    description: Environment name of GitHub Deployments
+    required: false
+  github-deployment-description:
+    description: Description of the GitHub Deployment
+    required: false
+  fails-without-credentials:
+    description: Fails if no credentials provided
+    required: false
+  concurrent-upload:
+    description: Number of concurrent file uploads (default 5)
+    required: false
+  concurrent-hash:
+    description: Number of concurrent file hash operations (default 100)
+    required: false
+  max-retry:
+    description: Maximum number of upload retry attempts (default 5)
+    required: false
+  deploy-timeout:
+    description: Deploy timeout in seconds (default 1200)
+    required: false
+outputs:
+  deploy-url:
+    description: Deploy URL
+runs:
+  using: 'node24'
+  main: 'dist/index.js'
