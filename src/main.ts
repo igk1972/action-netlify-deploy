@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto'
+import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as core from '@actions/core'
 import {context, getOctokit} from '@actions/github'
@@ -69,7 +70,7 @@ export async function run(inputs: Inputs): Promise<void> {
       if (inputs.failsWithoutCredentials()) {
         throw new Error(errorMessage)
       }
-      process.stderr.write(errorMessage)
+      core.error(errorMessage)
       return
     }
     const dir = inputs.publishDir()
@@ -92,6 +93,13 @@ export async function run(inputs: Inputs): Promise<void> {
       ? path.resolve(process.cwd(), functionsDir)
       : undefined
 
+    if (!fs.existsSync(deployFolder)) {
+      throw new Error(`Publish directory does not exist: ${deployFolder}`)
+    }
+    if (functionsFolder && !fs.existsSync(functionsFolder)) {
+      throw new Error(`Functions directory does not exist: ${functionsFolder}`)
+    }
+
     const result = await deploy({
       siteId,
       token: netlifyAuthToken,
@@ -110,7 +118,7 @@ export async function run(inputs: Inputs): Promise<void> {
     })
 
     if (productionDeploy && alias !== undefined) {
-      console.warn(
+      core.warning(
         `Only production deployment was conducted. The alias ${alias} was ignored.`
       )
     }
@@ -118,7 +126,7 @@ export async function run(inputs: Inputs): Promise<void> {
     const message = productionDeploy
       ? `🎉 Published on ${result.deploy.ssl_url} as production\n🚀 Deployed on ${result.deploy.deploy_ssl_url}`
       : `🚀 Deployed on ${result.deploy.deploy_ssl_url}`
-    process.stdout.write(`${message}\n`)
+    core.info(message)
 
     const deployUrl = productionDeploy
       ? result.deploy.ssl_url
@@ -133,16 +141,15 @@ export async function run(inputs: Inputs): Promise<void> {
     const githubClient = getOctokit(githubToken)
 
     if (enableCommitComment) {
-      const commitCommentParams = {
-        owner: context.repo.owner,
-        repo: context.repo.repo,
-        commit_sha: context.sha,
-        body: markdownComment
-      }
       try {
-        await githubClient.rest.repos.createCommitComment(commitCommentParams)
+        await githubClient.rest.repos.createCommitComment({
+          owner: context.repo.owner,
+          repo: context.repo.repo,
+          commit_sha: context.sha,
+          body: markdownComment
+        })
       } catch (err) {
-        console.error(err, JSON.stringify(commitCommentParams, null, 2))
+        core.error(`Failed to create commit comment: ${err}`)
       }
     }
 
@@ -189,7 +196,7 @@ export async function run(inputs: Inputs): Promise<void> {
           description
         )
       } catch (err) {
-        console.error(err)
+        core.error(`Failed to create GitHub deployment: ${err}`)
       }
     }
 
@@ -206,7 +213,7 @@ export async function run(inputs: Inputs): Promise<void> {
           target_url: deployUrl
         })
       } catch (err) {
-        console.error(err)
+        core.error(`Failed to create commit status: ${err}`)
       }
     }
   } catch (error: unknown) {

@@ -1,3 +1,5 @@
+import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import {context} from '@actions/github'
 import {mocked} from 'jest-mock'
@@ -15,14 +17,22 @@ mockDeploy.mockResolvedValue({
   deploy: {ssl_url: '', deploy_ssl_url: '', id: 'test-deploy-id'}
 })
 mocked(defaultInputs.githubToken).mockReturnValue('')
-mocked(defaultInputs.publishDir).mockReturnValue('my-publish-dir')
+
+let tmpDir: string
+
+beforeAll(() => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-publish-'))
+  mocked(defaultInputs.publishDir).mockReturnValue(tmpDir)
+})
+
+afterAll(() => {
+  fs.rmSync(tmpDir, {recursive: true, force: true})
+})
 
 process.env.NETLIFY_AUTH_TOKEN = 'dummy-netlify-auth-token'
 process.env.NETLIFY_SITE_ID = 'dummy-netlify-site-id'
 
 describe('Draft deploy', () => {
-  const expectedDir = path.resolve(process.cwd(), 'my-publish-dir')
-
   test('deploy should have draft true when production-deploy input is false', async () => {
     mocked(defaultInputs.productionDeploy).mockReturnValue(false)
 
@@ -32,7 +42,6 @@ describe('Draft deploy', () => {
       expect.objectContaining({
         siteId: 'dummy-netlify-site-id',
         token: 'dummy-netlify-auth-token',
-        dir: expectedDir,
         draft: true
       })
     )

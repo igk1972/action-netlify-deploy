@@ -1,5 +1,6 @@
 import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import {zipSync} from 'fflate'
 
@@ -11,6 +12,9 @@ const DEFAULT_DEPLOY_TIMEOUT = 1200
 const DEPLOY_POLL_INTERVAL = 1000
 const UPLOAD_INITIAL_DELAY = 5000
 const UPLOAD_MAX_DELAY = 90_000
+const API_RETRY_STATUSES = [429, 502, 503]
+const API_MAX_RETRY = 3
+const API_RETRY_DEFAULT_DELAY = 5000
 
 export interface DeployResult {
   deployId: string
@@ -45,7 +49,7 @@ interface FileEntry {
   assetType: 'file' | 'function'
 }
 
-function shouldInclude(relativePath: string): boolean {
+export function shouldInclude(relativePath: string): boolean {
   const parts = relativePath.split('/')
   for (const part of parts) {
     if (part === 'node_modules') return false
@@ -55,7 +59,7 @@ function shouldInclude(relativePath: string): boolean {
   return true
 }
 
-async function hashBuffer(data: Buffer, algorithm: string): Promise<string> {
+function hashBuffer(data: Buffer, algorithm: string): string {
   return crypto.createHash(algorithm).update(data).digest('hex')
 }
 
@@ -80,15 +84,15 @@ async function collectFiles(
     const normalized = relativePath.split(path.sep).join('/')
     if (!filter(normalized)) continue
     const fullPath = path.join(dir, relativePath)
-    const stat = await fs.promises.stat(fullPath)
-    if (stat.isFile()) {
+    const lstat = await fs.promises.lstat(fullPath)
+    if (lstat.isFile() && !lstat.isSymbolicLink()) {
       result.push({relativePath, fullPath})
     }
   }
   return result
 }
 
-async function runConcurrent<T>(
+export async function runConcurrent<T>(
   items: T[],
   concurrency: number,
   fn: (item: T) => Promise<void>
@@ -178,6 +182,7 @@ async function hashFunctions(
 ): Promise<{
   functions: Record<string, string>
   fnMap: Map<string, FileEntry>
+  tmpFiles: string[]
 }> {
   statusCb({
     type: 'hashing',
@@ -187,7 +192,11 @@ async function hashFunctions(
 
   const functions: Record<string, string> = {}
   const fnMap = new Map<string, FileEntry>()
+  const tmpFiles: string[] = []
   const fnEntries = await fs.promises.readdir(fnDir, {withFileTypes: true})
+  const tmpDir = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), 'netlify-fn-')
+  )
 
   for (const entry of fnEntries) {
     const name = entry.name.replace(/\.[^.]+$/, '')
@@ -202,9 +211,10 @@ async function hashFunctions(
       continue
     }
 
-    const tmpPath = path.join(fnDir, `${name}.zip`)
+    const tmpPath = path.join(tmpDir, `${name}.zip`)
     await fs.promises.writeFile(tmpPath, zipBuffer)
-    const hash = await hashBuffer(zipBuffer, 'sha256')
+    tmpFiles.push(tmpPath)
+    const hash = hashBuffer(zipBuffer, 'sha256')
     functions[name] = hash
     fnMap.set(hash, {
       normalizedPath: name,
@@ -220,7 +230,21 @@ async function hashFunctions(
     phase: 'stop'
   })
 
-  return {functions, fnMap}
+  return {functions, fnMap, tmpFiles}
+}
+
+async function cleanupTmpFiles(tmpFiles: string[]): Promise<void> {
+  for (const f of tmpFiles) {
+    await fs.promises.unlink(f).catch(() => {})
+  }
+  if (tmpFiles.length > 0) {
+    const dir = path.dirname(tmpFiles[0])
+    await fs.promises.rmdir(dir).catch(() => {})
+  }
+}
+
+function encodePath(normalizedPath: string): string {
+  return normalizedPath.split('/').map(encodeURIComponent).join('/')
 }
 
 async function apiRequest(
@@ -232,7 +256,7 @@ async function apiRequest(
 ): Promise<unknown> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
-    'User-Agent': 'actions-netlify'
+    'User-Agent': 'action-netlify-deploy'
   }
 
   let requestBody: BodyInit | undefined
@@ -246,24 +270,48 @@ async function apiRequest(
     }
   }
 
-  const response = await fetch(`${API_BASE}${endpoint}`, {
-    method,
-    headers,
-    body: requestBody
-  })
+  for (let attempt = 0; attempt <= API_MAX_RETRY; attempt++) {
+    const response = await fetch(`${API_BASE}${endpoint}`, {
+      method,
+      headers,
+      body: requestBody
+    })
 
-  if (!response.ok) {
-    const text = await response.text()
-    throw new Error(
-      `Netlify API ${method} ${endpoint}: ${response.status} ${text}`
-    )
+    if (
+      API_RETRY_STATUSES.includes(response.status) &&
+      attempt < API_MAX_RETRY
+    ) {
+      const retryAfter = response.headers.get('retry-after')
+      const delay = retryAfter
+        ? Number.parseInt(retryAfter, 10) * 1000
+        : API_RETRY_DEFAULT_DELAY * (attempt + 1)
+      await new Promise(r => setTimeout(r, delay))
+      continue
+    }
+
+    if (!response.ok) {
+      const text = await response.text()
+      throw new Error(
+        `Netlify API ${method} ${endpoint}: ${response.status} ${text.slice(0, 500)}`
+      )
+    }
+
+    const contentType = response.headers.get('content-type') ?? ''
+    if (contentType.includes('json')) {
+      return response.json()
+    }
+    return response.text()
   }
 
-  const contentType = response.headers.get('content-type') ?? ''
-  if (contentType.includes('json')) {
-    return response.json()
-  }
-  return response.text()
+  throw new Error(`Netlify API ${method} ${endpoint}: max retries exceeded`)
+}
+
+interface DeployResponse {
+  id: string
+  required: string[]
+  required_functions: string[]
+  ssl_url: string
+  deploy_ssl_url: string
 }
 
 async function createSiteDeploy(
@@ -272,13 +320,7 @@ async function createSiteDeploy(
   files: Record<string, string>,
   functions: Record<string, string>,
   opts: {draft?: boolean; message?: string; branch?: string}
-): Promise<{
-  id: string
-  required: string[]
-  required_functions: string[]
-  ssl_url: string
-  deploy_ssl_url: string
-}> {
+): Promise<DeployResponse> {
   const body: Record<string, unknown> = {
     files,
     async: Object.keys(files).length > 100,
@@ -291,18 +333,26 @@ async function createSiteDeploy(
     ? `?title=${encodeURIComponent(opts.message)}`
     : ''
 
-  return apiRequest(
+  const data = (await apiRequest(
     token,
     'POST',
     `/sites/${siteId}/deploys${queryParams}`,
     body
-  ) as Promise<{
-    id: string
-    required: string[]
-    required_functions: string[]
-    ssl_url: string
-    deploy_ssl_url: string
-  }>
+  )) as Record<string, unknown>
+
+  if (!data || typeof data.id !== 'string') {
+    throw new Error('Invalid deploy response: missing id')
+  }
+
+  return {
+    id: data.id,
+    required: Array.isArray(data.required) ? data.required : [],
+    required_functions: Array.isArray(data.required_functions)
+      ? data.required_functions
+      : [],
+    ssl_url: (data.ssl_url as string) ?? '',
+    deploy_ssl_url: (data.deploy_ssl_url as string) ?? ''
+  }
 }
 
 async function uploadWithRetry(
@@ -311,10 +361,11 @@ async function uploadWithRetry(
   entry: FileEntry,
   maxRetry: number
 ): Promise<void> {
+  const encodedPath = encodePath(entry.normalizedPath)
   const endpoint =
     entry.assetType === 'function'
-      ? `/deploys/${deployId}/functions/${encodeURI(entry.normalizedPath)}`
-      : `/deploys/${deployId}/files/${encodeURI(entry.normalizedPath)}`
+      ? `/deploys/${deployId}/functions/${encodedPath}`
+      : `/deploys/${deployId}/files/${encodedPath}`
 
   let lastError: Error | undefined
   for (let attempt = 0; attempt <= maxRetry; attempt++) {
@@ -333,7 +384,9 @@ async function uploadWithRetry(
       }
     }
   }
-  throw lastError
+  throw new Error(
+    `Failed to upload ${entry.normalizedPath} after ${maxRetry + 1} attempts: ${lastError?.message}`
+  )
 }
 
 async function uploadEntries(
@@ -383,30 +436,30 @@ async function pollDeploy(
 
   const deadline = Date.now() + timeout * 1000
   while (Date.now() < deadline) {
-    const deploy = (await apiRequest(
+    const data = (await apiRequest(
       token,
       'GET',
       `/sites/${siteId}/deploys/${deployId}`
-    )) as {
-      id: string
-      state: string
-      ssl_url: string
-      deploy_ssl_url: string
-      error_message?: string
-    }
+    )) as Record<string, unknown>
 
-    if (deploy.state === 'ready') {
+    const state = data.state as string
+
+    if (state === 'ready') {
       statusCb({
         type: 'wait-for-deploy',
         msg: 'Deploy is live!',
         phase: 'stop'
       })
-      return deploy
+      return {
+        id: data.id as string,
+        ssl_url: (data.ssl_url as string) ?? '',
+        deploy_ssl_url: (data.deploy_ssl_url as string) ?? ''
+      }
     }
 
-    if (deploy.state === 'error') {
+    if (state === 'error') {
       throw new Error(
-        `Deploy failed: ${deploy.error_message ?? 'unknown error'}`
+        `Deploy failed: ${(data.error_message as string) ?? 'unknown error'}`
       )
     }
 
@@ -437,10 +490,12 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
 
   let functions: Record<string, string> = {}
   let fnMap = new Map<string, FileEntry>()
+  let tmpFiles: string[] = []
   if (fnDir) {
     const fnResult = await hashFunctions(fnDir, statusCb)
     functions = fnResult.functions
     fnMap = fnResult.fnMap
+    tmpFiles = fnResult.tmpFiles
   }
 
   const filesCount = Object.keys(files).length
@@ -449,61 +504,64 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
     throw new Error('No files or functions to deploy')
   }
 
-  // Step 2: Create deploy
-  statusCb({
-    type: 'create-deploy',
-    msg: 'CDN diffing files...',
-    phase: 'start'
-  })
-  const siteDeploy = await createSiteDeploy(token, siteId, files, functions, {
-    draft,
-    message,
-    branch
-  })
+  try {
+    // Step 2: Create deploy
+    statusCb({
+      type: 'create-deploy',
+      msg: 'CDN diffing files...',
+      phase: 'start'
+    })
+    const siteDeploy = await createSiteDeploy(token, siteId, files, functions, {
+      draft,
+      message,
+      branch
+    })
 
-  const requiredFns = Array.isArray(siteDeploy.required_functions)
-    ? siteDeploy.required_functions
-    : []
-  statusCb({
-    type: 'create-deploy',
-    msg: `CDN requesting ${siteDeploy.required.length} files${requiredFns.length ? ` and ${requiredFns.length} functions` : ''}`,
-    phase: 'stop'
-  })
+    statusCb({
+      type: 'create-deploy',
+      msg: `CDN requesting ${siteDeploy.required.length} files${siteDeploy.required_functions.length ? ` and ${siteDeploy.required_functions.length} functions` : ''}`,
+      phase: 'stop'
+    })
 
-  // Step 3: Build upload list
-  const uploadList: FileEntry[] = []
-  for (const sha of siteDeploy.required) {
-    const entries = fileMap.get(sha)
-    if (entries) uploadList.push(entries[0])
-  }
-  for (const sha of requiredFns) {
-    const entry = fnMap.get(sha)
-    if (entry) uploadList.push(entry)
-  }
+    // Step 3: Build upload list
+    const uploadList: FileEntry[] = []
+    for (const sha of siteDeploy.required) {
+      const entries = fileMap.get(sha)
+      if (entries) uploadList.push(entries[0])
+    }
+    for (const sha of siteDeploy.required_functions) {
+      const entry = fnMap.get(sha)
+      if (entry) uploadList.push(entry)
+    }
 
-  // Step 4: Upload
-  if (uploadList.length > 0) {
-    await uploadEntries(
+    // Step 4: Upload
+    if (uploadList.length > 0) {
+      await uploadEntries(
+        token,
+        siteDeploy.id,
+        uploadList,
+        concurrentUpload,
+        maxRetry,
+        statusCb
+      )
+    }
+
+    // Step 5: Wait for deploy to be ready
+    const finalDeploy = await pollDeploy(
       token,
+      siteId,
       siteDeploy.id,
-      uploadList,
-      concurrentUpload,
-      maxRetry,
+      deployTimeout,
       statusCb
     )
-  }
 
-  // Step 5: Wait for deploy to be ready
-  const finalDeploy = await pollDeploy(
-    token,
-    siteId,
-    siteDeploy.id,
-    deployTimeout,
-    statusCb
-  )
-
-  return {
-    deployId: finalDeploy.id,
-    deploy: finalDeploy
+    return {
+      deployId: finalDeploy.id,
+      deploy: finalDeploy
+    }
+  } finally {
+    if (tmpFiles.length > 0) {
+      await cleanupTmpFiles(tmpFiles)
+    }
   }
 }

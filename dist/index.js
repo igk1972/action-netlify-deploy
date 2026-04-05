@@ -19463,6 +19463,7 @@ __export(main_exports, {
 });
 module.exports = __toCommonJS(main_exports);
 var crypto3 = __toESM(require("node:crypto"));
+var fs4 = __toESM(require("node:fs"));
 var path2 = __toESM(require("node:path"));
 
 // node_modules/@actions/core/lib/command.js
@@ -19952,6 +19953,9 @@ function setFailed(message) {
 }
 function error(message, properties = {}) {
   issueCommand("error", toCommandProperties(properties), message instanceof Error ? message.toString() : message);
+}
+function warning(message, properties = {}) {
+  issueCommand("warning", toCommandProperties(properties), message instanceof Error ? message.toString() : message);
 }
 function info(message) {
   process.stdout.write(message + os4.EOL);
@@ -23733,22 +23737,27 @@ var defaultInputs = {
     return getInput("fails-without-credentials") === "true";
   },
   concurrentUpload() {
-    return parseInt(getInput("concurrent-upload"), 10) || 5;
+    const val = Number.parseInt(getInput("concurrent-upload"), 10);
+    return Number.isNaN(val) || val < 1 ? 5 : val;
   },
   concurrentHash() {
-    return parseInt(getInput("concurrent-hash"), 10) || 100;
+    const val = Number.parseInt(getInput("concurrent-hash"), 10);
+    return Number.isNaN(val) || val < 1 ? 100 : val;
   },
   maxRetry() {
-    return parseInt(getInput("max-retry"), 10) || 5;
+    const val = Number.parseInt(getInput("max-retry"), 10);
+    return Number.isNaN(val) || val < 0 ? 5 : val;
   },
   deployTimeout() {
-    return parseInt(getInput("deploy-timeout"), 10) || 1200;
+    const val = Number.parseInt(getInput("deploy-timeout"), 10);
+    return Number.isNaN(val) || val < 10 ? 1200 : val;
   }
 };
 
 // src/netlify-deploy.ts
 var crypto2 = __toESM(require("node:crypto"));
 var fs3 = __toESM(require("node:fs"));
+var os5 = __toESM(require("node:os"));
 var path = __toESM(require("node:path"));
 
 // node_modules/fflate/esm/index.mjs
@@ -24473,6 +24482,9 @@ var DEFAULT_DEPLOY_TIMEOUT = 1200;
 var DEPLOY_POLL_INTERVAL = 1e3;
 var UPLOAD_INITIAL_DELAY = 5e3;
 var UPLOAD_MAX_DELAY = 9e4;
+var API_RETRY_STATUSES = [429, 502, 503];
+var API_MAX_RETRY = 3;
+var API_RETRY_DEFAULT_DELAY = 5e3;
 function shouldInclude(relativePath) {
   const parts = relativePath.split("/");
   for (const part of parts) {
@@ -24482,7 +24494,7 @@ function shouldInclude(relativePath) {
   }
   return true;
 }
-async function hashBuffer(data, algorithm) {
+function hashBuffer(data, algorithm) {
   return crypto2.createHash(algorithm).update(data).digest("hex");
 }
 async function hashFileStream(filepath) {
@@ -24502,8 +24514,8 @@ async function collectFiles(dir, filter) {
     const normalized = relativePath.split(path.sep).join("/");
     if (!filter(normalized)) continue;
     const fullPath = path.join(dir, relativePath);
-    const stat2 = await fs3.promises.stat(fullPath);
-    if (stat2.isFile()) {
+    const lstat2 = await fs3.promises.lstat(fullPath);
+    if (lstat2.isFile() && !lstat2.isSymbolicLink()) {
       result.push({ relativePath, fullPath });
     }
   }
@@ -24582,7 +24594,11 @@ async function hashFunctions(fnDir, statusCb) {
   });
   const functions = {};
   const fnMap = /* @__PURE__ */ new Map();
+  const tmpFiles = [];
   const fnEntries = await fs3.promises.readdir(fnDir, { withFileTypes: true });
+  const tmpDir = await fs3.promises.mkdtemp(
+    path.join(os5.tmpdir(), "netlify-fn-")
+  );
   for (const entry of fnEntries) {
     const name = entry.name.replace(/\.[^.]+$/, "");
     const fullPath = path.join(fnDir, entry.name);
@@ -24594,9 +24610,10 @@ async function hashFunctions(fnDir, statusCb) {
     } else {
       continue;
     }
-    const tmpPath = path.join(fnDir, `${name}.zip`);
+    const tmpPath = path.join(tmpDir, `${name}.zip`);
     await fs3.promises.writeFile(tmpPath, zipBuffer);
-    const hash = await hashBuffer(zipBuffer, "sha256");
+    tmpFiles.push(tmpPath);
+    const hash = hashBuffer(zipBuffer, "sha256");
     functions[name] = hash;
     fnMap.set(hash, {
       normalizedPath: name,
@@ -24610,12 +24627,26 @@ async function hashFunctions(fnDir, statusCb) {
     msg: `Finished hashing ${Object.keys(functions).length} functions`,
     phase: "stop"
   });
-  return { functions, fnMap };
+  return { functions, fnMap, tmpFiles };
+}
+async function cleanupTmpFiles(tmpFiles) {
+  for (const f of tmpFiles) {
+    await fs3.promises.unlink(f).catch(() => {
+    });
+  }
+  if (tmpFiles.length > 0) {
+    const dir = path.dirname(tmpFiles[0]);
+    await fs3.promises.rmdir(dir).catch(() => {
+    });
+  }
+}
+function encodePath(normalizedPath) {
+  return normalizedPath.split("/").map(encodeURIComponent).join("/");
 }
 async function apiRequest(token, method, endpoint2, body, binary = false) {
   const headers = {
     Authorization: `Bearer ${token}`,
-    "User-Agent": "actions-netlify"
+    "User-Agent": "action-netlify-deploy"
   };
   let requestBody;
   if (body !== void 0) {
@@ -24627,22 +24658,31 @@ async function apiRequest(token, method, endpoint2, body, binary = false) {
       requestBody = JSON.stringify(body);
     }
   }
-  const response = await fetch(`${API_BASE}${endpoint2}`, {
-    method,
-    headers,
-    body: requestBody
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(
-      `Netlify API ${method} ${endpoint2}: ${response.status} ${text}`
-    );
+  for (let attempt = 0; attempt <= API_MAX_RETRY; attempt++) {
+    const response = await fetch(`${API_BASE}${endpoint2}`, {
+      method,
+      headers,
+      body: requestBody
+    });
+    if (API_RETRY_STATUSES.includes(response.status) && attempt < API_MAX_RETRY) {
+      const retryAfter = response.headers.get("retry-after");
+      const delay = retryAfter ? Number.parseInt(retryAfter, 10) * 1e3 : API_RETRY_DEFAULT_DELAY * (attempt + 1);
+      await new Promise((r) => setTimeout(r, delay));
+      continue;
+    }
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(
+        `Netlify API ${method} ${endpoint2}: ${response.status} ${text.slice(0, 500)}`
+      );
+    }
+    const contentType = response.headers.get("content-type") ?? "";
+    if (contentType.includes("json")) {
+      return response.json();
+    }
+    return response.text();
   }
-  const contentType = response.headers.get("content-type") ?? "";
-  if (contentType.includes("json")) {
-    return response.json();
-  }
-  return response.text();
+  throw new Error(`Netlify API ${method} ${endpoint2}: max retries exceeded`);
 }
 async function createSiteDeploy(token, siteId, files, functions, opts) {
   const body = {
@@ -24653,15 +24693,26 @@ async function createSiteDeploy(token, siteId, files, functions, opts) {
   if (Object.keys(functions).length > 0) body.functions = functions;
   if (opts.branch) body.branch = opts.branch;
   const queryParams = opts.message ? `?title=${encodeURIComponent(opts.message)}` : "";
-  return apiRequest(
+  const data = await apiRequest(
     token,
     "POST",
     `/sites/${siteId}/deploys${queryParams}`,
     body
   );
+  if (!data || typeof data.id !== "string") {
+    throw new Error("Invalid deploy response: missing id");
+  }
+  return {
+    id: data.id,
+    required: Array.isArray(data.required) ? data.required : [],
+    required_functions: Array.isArray(data.required_functions) ? data.required_functions : [],
+    ssl_url: data.ssl_url ?? "",
+    deploy_ssl_url: data.deploy_ssl_url ?? ""
+  };
 }
 async function uploadWithRetry(token, deployId, entry, maxRetry) {
-  const endpoint2 = entry.assetType === "function" ? `/deploys/${deployId}/functions/${encodeURI(entry.normalizedPath)}` : `/deploys/${deployId}/files/${encodeURI(entry.normalizedPath)}`;
+  const encodedPath = encodePath(entry.normalizedPath);
+  const endpoint2 = entry.assetType === "function" ? `/deploys/${deployId}/functions/${encodedPath}` : `/deploys/${deployId}/files/${encodedPath}`;
   let lastError;
   for (let attempt = 0; attempt <= maxRetry; attempt++) {
     try {
@@ -24679,7 +24730,9 @@ async function uploadWithRetry(token, deployId, entry, maxRetry) {
       }
     }
   }
-  throw lastError;
+  throw new Error(
+    `Failed to upload ${entry.normalizedPath} after ${maxRetry + 1} attempts: ${lastError?.message}`
+  );
 }
 async function uploadEntries(token, deployId, uploadList, concurrentUpload, maxRetry, statusCb) {
   statusCb({
@@ -24711,22 +24764,27 @@ async function pollDeploy(token, siteId, deployId, timeout, statusCb) {
   });
   const deadline = Date.now() + timeout * 1e3;
   while (Date.now() < deadline) {
-    const deploy2 = await apiRequest(
+    const data = await apiRequest(
       token,
       "GET",
       `/sites/${siteId}/deploys/${deployId}`
     );
-    if (deploy2.state === "ready") {
+    const state = data.state;
+    if (state === "ready") {
       statusCb({
         type: "wait-for-deploy",
         msg: "Deploy is live!",
         phase: "stop"
       });
-      return deploy2;
+      return {
+        id: data.id,
+        ssl_url: data.ssl_url ?? "",
+        deploy_ssl_url: data.deploy_ssl_url ?? ""
+      };
     }
-    if (deploy2.state === "error") {
+    if (state === "error") {
       throw new Error(
-        `Deploy failed: ${deploy2.error_message ?? "unknown error"}`
+        `Deploy failed: ${data.error_message ?? "unknown error"}`
       );
     }
     await new Promise((r) => setTimeout(r, DEPLOY_POLL_INTERVAL));
@@ -24752,62 +24810,69 @@ async function deploy(options) {
   const { files, fileMap } = await hashFiles(dir, concurrentHash, statusCb);
   let functions = {};
   let fnMap = /* @__PURE__ */ new Map();
+  let tmpFiles = [];
   if (fnDir) {
     const fnResult = await hashFunctions(fnDir, statusCb);
     functions = fnResult.functions;
     fnMap = fnResult.fnMap;
+    tmpFiles = fnResult.tmpFiles;
   }
   const filesCount = Object.keys(files).length;
   const functionsCount = Object.keys(functions).length;
   if (filesCount === 0 && functionsCount === 0) {
     throw new Error("No files or functions to deploy");
   }
-  statusCb({
-    type: "create-deploy",
-    msg: "CDN diffing files...",
-    phase: "start"
-  });
-  const siteDeploy = await createSiteDeploy(token, siteId, files, functions, {
-    draft,
-    message,
-    branch
-  });
-  const requiredFns = Array.isArray(siteDeploy.required_functions) ? siteDeploy.required_functions : [];
-  statusCb({
-    type: "create-deploy",
-    msg: `CDN requesting ${siteDeploy.required.length} files${requiredFns.length ? ` and ${requiredFns.length} functions` : ""}`,
-    phase: "stop"
-  });
-  const uploadList = [];
-  for (const sha of siteDeploy.required) {
-    const entries = fileMap.get(sha);
-    if (entries) uploadList.push(entries[0]);
-  }
-  for (const sha of requiredFns) {
-    const entry = fnMap.get(sha);
-    if (entry) uploadList.push(entry);
-  }
-  if (uploadList.length > 0) {
-    await uploadEntries(
+  try {
+    statusCb({
+      type: "create-deploy",
+      msg: "CDN diffing files...",
+      phase: "start"
+    });
+    const siteDeploy = await createSiteDeploy(token, siteId, files, functions, {
+      draft,
+      message,
+      branch
+    });
+    statusCb({
+      type: "create-deploy",
+      msg: `CDN requesting ${siteDeploy.required.length} files${siteDeploy.required_functions.length ? ` and ${siteDeploy.required_functions.length} functions` : ""}`,
+      phase: "stop"
+    });
+    const uploadList = [];
+    for (const sha of siteDeploy.required) {
+      const entries = fileMap.get(sha);
+      if (entries) uploadList.push(entries[0]);
+    }
+    for (const sha of siteDeploy.required_functions) {
+      const entry = fnMap.get(sha);
+      if (entry) uploadList.push(entry);
+    }
+    if (uploadList.length > 0) {
+      await uploadEntries(
+        token,
+        siteDeploy.id,
+        uploadList,
+        concurrentUpload,
+        maxRetry,
+        statusCb
+      );
+    }
+    const finalDeploy = await pollDeploy(
       token,
+      siteId,
       siteDeploy.id,
-      uploadList,
-      concurrentUpload,
-      maxRetry,
+      deployTimeout,
       statusCb
     );
+    return {
+      deployId: finalDeploy.id,
+      deploy: finalDeploy
+    };
+  } finally {
+    if (tmpFiles.length > 0) {
+      await cleanupTmpFiles(tmpFiles);
+    }
   }
-  const finalDeploy = await pollDeploy(
-    token,
-    siteId,
-    siteDeploy.id,
-    deployTimeout,
-    statusCb
-  );
-  return {
-    deployId: finalDeploy.id,
-    deploy: finalDeploy
-  };
 }
 
 // src/main.ts
@@ -24858,7 +24923,7 @@ async function run(inputs) {
       if (inputs.failsWithoutCredentials()) {
         throw new Error(errorMessage);
       }
-      process.stderr.write(errorMessage);
+      error(errorMessage);
       return;
     }
     const dir = inputs.publishDir();
@@ -24873,6 +24938,12 @@ async function run(inputs) {
     const productionDeploy = branchMatchesProduction || inputs.productionDeploy();
     const deployFolder = path2.resolve(process.cwd(), dir);
     const functionsFolder = functionsDir ? path2.resolve(process.cwd(), functionsDir) : void 0;
+    if (!fs4.existsSync(deployFolder)) {
+      throw new Error(`Publish directory does not exist: ${deployFolder}`);
+    }
+    if (functionsFolder && !fs4.existsSync(functionsFolder)) {
+      throw new Error(`Functions directory does not exist: ${functionsFolder}`);
+    }
     const result = await deploy({
       siteId,
       token: netlifyAuthToken,
@@ -24890,14 +24961,13 @@ async function run(inputs) {
       }
     });
     if (productionDeploy && alias !== void 0) {
-      console.warn(
+      warning(
         `Only production deployment was conducted. The alias ${alias} was ignored.`
       );
     }
     const message = productionDeploy ? `\u{1F389} Published on ${result.deploy.ssl_url} as production
 \u{1F680} Deployed on ${result.deploy.deploy_ssl_url}` : `\u{1F680} Deployed on ${result.deploy.deploy_ssl_url}`;
-    process.stdout.write(`${message}
-`);
+    info(message);
     const deployUrl = productionDeploy ? result.deploy.ssl_url : result.deploy.deploy_ssl_url;
     setOutput("deploy-url", deployUrl);
     const githubToken = inputs.githubToken();
@@ -24908,16 +24978,15 @@ async function run(inputs) {
 ${message}`;
     const githubClient = getOctokit(githubToken);
     if (enableCommitComment) {
-      const commitCommentParams = {
-        owner: context2.repo.owner,
-        repo: context2.repo.repo,
-        commit_sha: context2.sha,
-        body: markdownComment
-      };
       try {
-        await githubClient.rest.repos.createCommitComment(commitCommentParams);
+        await githubClient.rest.repos.createCommitComment({
+          owner: context2.repo.owner,
+          repo: context2.repo.repo,
+          commit_sha: context2.sha,
+          body: markdownComment
+        });
       } catch (err2) {
-        console.error(err2, JSON.stringify(commitCommentParams, null, 2));
+        error(`Failed to create commit comment: ${err2}`);
       }
     }
     if (context2.issue.number !== void 0) {
@@ -24954,7 +25023,7 @@ ${message}`;
           description
         );
       } catch (err2) {
-        console.error(err2);
+        error(`Failed to create GitHub deployment: ${err2}`);
       }
     }
     if (inputs.enableCommitStatus()) {
@@ -24970,7 +25039,7 @@ ${message}`;
           target_url: deployUrl
         });
       } catch (err2) {
-        console.error(err2);
+        error(`Failed to create commit status: ${err2}`);
       }
     }
   } catch (error2) {

@@ -72,15 +72,19 @@ export const defaultInputs: Inputs = {
     return core.getInput('fails-without-credentials') === 'true'
   },
   concurrentUpload(): number {
-    return parseInt(core.getInput('concurrent-upload'), 10) || 5
+    const val = Number.parseInt(core.getInput('concurrent-upload'), 10)
+    return Number.isNaN(val) || val < 1 ? 5 : val
   },
   concurrentHash(): number {
-    return parseInt(core.getInput('concurrent-hash'), 10) || 100
+    const val = Number.parseInt(core.getInput('concurrent-hash'), 10)
+    return Number.isNaN(val) || val < 1 ? 100 : val
   },
   maxRetry(): number {
-    return parseInt(core.getInput('max-retry'), 10) || 5
+    const val = Number.parseInt(core.getInput('max-retry'), 10)
+    return Number.isNaN(val) || val < 0 ? 5 : val
   },
   deployTimeout(): number {
-    return parseInt(core.getInput('deploy-timeout'), 10) || 1200
+    const val = Number.parseInt(core.getInput('deploy-timeout'), 10)
+    return Number.isNaN(val) || val < 10 ? 1200 : val
   }
 }
