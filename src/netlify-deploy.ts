@@ -138,7 +138,7 @@ async function hashFiles(
     async ({relativePath, fullPath}) => {
       const normalizedPath = relativePath.split(path.sep).join('/')
       const hash = await hashFileStream(fullPath)
-      files[normalizedPath] = hash
+      files[`/${normalizedPath}`] = hash
       const entry: FileEntry = {
         normalizedPath,
         filepath: fullPath,
@@ -312,6 +312,7 @@ interface DeployResponse {
   required_functions: string[]
   ssl_url: string
   deploy_ssl_url: string
+  isAsync: boolean
 }
 
 async function createSiteDeploy(
@@ -321,9 +322,10 @@ async function createSiteDeploy(
   functions: Record<string, string>,
   opts: {draft?: boolean; message?: string; branch?: string}
 ): Promise<DeployResponse> {
+  const isAsync = Object.keys(files).length > 100
   const body: Record<string, unknown> = {
     files,
-    async: Object.keys(files).length > 100,
+    async: isAsync,
     draft: opts.draft ?? false
   }
   if (Object.keys(functions).length > 0) body.functions = functions
@@ -351,7 +353,8 @@ async function createSiteDeploy(
       ? data.required_functions
       : [],
     ssl_url: (data.ssl_url as string) ?? '',
-    deploy_ssl_url: (data.deploy_ssl_url as string) ?? ''
+    deploy_ssl_url: (data.deploy_ssl_url as string) ?? '',
+    isAsync
   }
 }
 
@@ -469,6 +472,60 @@ async function pollDeploy(
   throw new Error(`Deploy timed out after ${timeout} seconds`)
 }
 
+async function waitForPrepared(
+  token: string,
+  siteId: string,
+  deployId: string,
+  timeout: number,
+  statusCb: (status: StatusInfo) => void
+): Promise<{required: string[]; required_functions: string[]}> {
+  statusCb({
+    type: 'wait-for-prepared',
+    msg: 'Waiting for async deploy to be prepared...',
+    phase: 'start'
+  })
+
+  const deadline = Date.now() + timeout * 1000
+  while (Date.now() < deadline) {
+    const data = (await apiRequest(
+      token,
+      'GET',
+      `/sites/${siteId}/deploys/${deployId}`
+    )) as Record<string, unknown>
+
+    const state = data.state as string
+
+    if (
+      state === 'prepared' ||
+      state === 'uploading' ||
+      state === 'uploaded' ||
+      state === 'ready'
+    ) {
+      statusCb({
+        type: 'wait-for-prepared',
+        msg: 'Deploy prepared, proceeding with uploads',
+        phase: 'stop'
+      })
+      return {
+        required: Array.isArray(data.required) ? data.required : [],
+        required_functions: Array.isArray(data.required_functions)
+          ? data.required_functions
+          : []
+      }
+    }
+
+    if (state === 'error') {
+      throw new Error(
+        `Deploy failed during preparation: ${(data.error_message as string) ?? 'unknown error'}`
+      )
+    }
+
+    await new Promise(r => setTimeout(r, DEPLOY_POLL_INTERVAL))
+  }
+
+  throw new Error(`Deploy preparation timed out after ${timeout} seconds`)
+}
+
 export async function deploy(options: DeployOptions): Promise<DeployResult> {
   const {
     siteId,
@@ -511,25 +568,40 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
       msg: 'CDN diffing files...',
       phase: 'start'
     })
+    const deployStartTime = Date.now()
     const siteDeploy = await createSiteDeploy(token, siteId, files, functions, {
       draft,
       message,
       branch
     })
 
+    // For async deploys, wait until Netlify finishes diffing to get real required lists
+    let {required, required_functions} = siteDeploy
+    if (siteDeploy.isAsync) {
+      const prepared = await waitForPrepared(
+        token,
+        siteId,
+        siteDeploy.id,
+        deployTimeout,
+        statusCb
+      )
+      required = prepared.required
+      required_functions = prepared.required_functions
+    }
+
     statusCb({
       type: 'create-deploy',
-      msg: `CDN requesting ${siteDeploy.required.length} files${siteDeploy.required_functions.length ? ` and ${siteDeploy.required_functions.length} functions` : ''}`,
+      msg: `CDN requesting ${required.length} files${required_functions.length ? ` and ${required_functions.length} functions` : ''}`,
       phase: 'stop'
     })
 
     // Step 3: Build upload list
     const uploadList: FileEntry[] = []
-    for (const sha of siteDeploy.required) {
+    for (const sha of required) {
       const entries = fileMap.get(sha)
       if (entries) uploadList.push(entries[0])
     }
-    for (const sha of siteDeploy.required_functions) {
+    for (const sha of required_functions) {
       const entry = fnMap.get(sha)
       if (entry) uploadList.push(entry)
     }
@@ -547,11 +619,13 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
     }
 
     // Step 5: Wait for deploy to be ready
+    const elapsed = Math.floor((Date.now() - deployStartTime) / 1000)
+    const remainingTimeout = Math.max(deployTimeout - elapsed, 10)
     const finalDeploy = await pollDeploy(
       token,
       siteId,
       siteDeploy.id,
-      deployTimeout,
+      remainingTimeout,
       statusCb
     )
 
