@@ -33,6 +33,7 @@ export interface DeployOptions {
   dir: string
   fnDir?: string
   draft?: boolean
+  patch?: boolean
   message?: string
   branch?: string
   concurrentUpload?: number
@@ -472,6 +473,22 @@ async function pollDeploy(
   throw new Error(`Deploy timed out after ${timeout} seconds`)
 }
 
+async function fetchSiteFiles(
+  token: string,
+  siteId: string
+): Promise<Record<string, string>> {
+  const data = await apiRequest(token, 'GET', `/sites/${siteId}/files`)
+  const files: Record<string, string> = {}
+  if (Array.isArray(data)) {
+    for (const file of data as {path?: string; sha?: string}[]) {
+      if (file.path && file.sha) {
+        files[file.path] = file.sha
+      }
+    }
+  }
+  return files
+}
+
 async function waitForPrepared(
   token: string,
   siteId: string,
@@ -533,6 +550,7 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
     dir,
     fnDir,
     draft = false,
+    patch = false,
     message,
     branch,
     concurrentUpload = DEFAULT_CONCURRENT_UPLOAD,
@@ -542,7 +560,7 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
     statusCb = () => {}
   } = options
 
-  // Step 1: Hash files and functions
+  // Step 1: Hash local files and functions
   const {files, fileMap} = await hashFiles(dir, concurrentHash, statusCb)
 
   let functions: Record<string, string> = {}
@@ -553,6 +571,28 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
     functions = fnResult.functions
     fnMap = fnResult.fnMap
     tmpFiles = fnResult.tmpFiles
+  }
+
+  // In patch mode, merge local files into the existing site manifest
+  if (patch) {
+    statusCb({
+      type: 'patch',
+      msg: 'Fetching existing deploy manifest...',
+      phase: 'start'
+    })
+    const existingFiles = await fetchSiteFiles(token, siteId)
+    let preserved = 0
+    for (const [filePath, hash] of Object.entries(existingFiles)) {
+      if (!(filePath in files)) {
+        files[filePath] = hash
+        preserved++
+      }
+    }
+    statusCb({
+      type: 'patch',
+      msg: `Merged ${Object.keys(files).length - preserved} local files with ${preserved} existing files`,
+      phase: 'stop'
+    })
   }
 
   const filesCount = Object.keys(files).length

@@ -23736,6 +23736,9 @@ var defaultInputs = {
   failsWithoutCredentials() {
     return getInput("fails-without-credentials") === "true";
   },
+  patchDeploy() {
+    return getInput("patch-deploy") === "true";
+  },
   concurrentUpload() {
     const val = Number.parseInt(getInput("concurrent-upload"), 10);
     return Number.isNaN(val) || val < 1 ? 5 : val;
@@ -24793,6 +24796,18 @@ async function pollDeploy(token, siteId, deployId, timeout, statusCb) {
   }
   throw new Error(`Deploy timed out after ${timeout} seconds`);
 }
+async function fetchSiteFiles(token, siteId) {
+  const data = await apiRequest(token, "GET", `/sites/${siteId}/files`);
+  const files = {};
+  if (Array.isArray(data)) {
+    for (const file of data) {
+      if (file.path && file.sha) {
+        files[file.path] = file.sha;
+      }
+    }
+  }
+  return files;
+}
 async function waitForPrepared(token, siteId, deployId, timeout, statusCb) {
   statusCb({
     type: "wait-for-prepared",
@@ -24834,6 +24849,7 @@ async function deploy(options) {
     dir,
     fnDir,
     draft = false,
+    patch = false,
     message,
     branch,
     concurrentUpload = DEFAULT_CONCURRENT_UPLOAD,
@@ -24852,6 +24868,26 @@ async function deploy(options) {
     functions = fnResult.functions;
     fnMap = fnResult.fnMap;
     tmpFiles = fnResult.tmpFiles;
+  }
+  if (patch) {
+    statusCb({
+      type: "patch",
+      msg: "Fetching existing deploy manifest...",
+      phase: "start"
+    });
+    const existingFiles = await fetchSiteFiles(token, siteId);
+    let preserved = 0;
+    for (const [filePath, hash] of Object.entries(existingFiles)) {
+      if (!(filePath in files)) {
+        files[filePath] = hash;
+        preserved++;
+      }
+    }
+    statusCb({
+      type: "patch",
+      msg: `Merged ${Object.keys(files).length - preserved} local files with ${preserved} existing files`,
+      phase: "stop"
+    });
   }
   const filesCount = Object.keys(files).length;
   const functionsCount = Object.keys(functions).length;
@@ -25001,6 +25037,7 @@ async function run(inputs) {
       dir: deployFolder,
       fnDir: functionsFolder,
       draft: !productionDeploy,
+      patch: inputs.patchDeploy(),
       message: deployMessage,
       branch: productionDeploy ? void 0 : alias,
       concurrentUpload: inputs.concurrentUpload(),

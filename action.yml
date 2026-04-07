@@ -44,6 +44,9 @@ inputs:
   github-deployment-description:
     description: Description of the GitHub Deployment
     required: false
+  patch-deploy:
+    description: Patch mode - merge local files into existing deploy instead of full replace
+    required: false
   fails-without-credentials:
     description: Fails if no credentials provided
     required: false

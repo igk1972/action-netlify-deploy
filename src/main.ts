@@ -106,6 +106,7 @@ export async function run(inputs: Inputs): Promise<void> {
       dir: deployFolder,
       fnDir: functionsFolder,
       draft: !productionDeploy,
+      patch: inputs.patchDeploy(),
       message: deployMessage,
       branch: productionDeploy ? undefined : alias,
       concurrentUpload: inputs.concurrentUpload(),

@@ -17,6 +17,7 @@ export interface Inputs {
   githubDeploymentEnvironment(): string | undefined
   githubDeploymentDescription(): string | undefined
   failsWithoutCredentials(): boolean
+  patchDeploy(): boolean
   concurrentUpload(): number
   concurrentHash(): number
   maxRetry(): number
@@ -70,6 +71,9 @@ export const defaultInputs: Inputs = {
   },
   failsWithoutCredentials(): boolean {
     return core.getInput('fails-without-credentials') === 'true'
+  },
+  patchDeploy(): boolean {
+    return core.getInput('patch-deploy') === 'true'
   },
   concurrentUpload(): number {
     const val = Number.parseInt(core.getInput('concurrent-upload'), 10)
