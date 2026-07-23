@@ -1,8 +1,5 @@
-import * as cp from 'node:child_process'
-import * as path from 'node:path'
 import * as process from 'node:process'
 import {defaultInputs} from '../src/inputs'
-import {wait} from '../src/wait'
 
 /**
  * With input
@@ -187,32 +184,4 @@ describe('defaultInputs', () => {
       })
     })
   })
-})
-
-// Old tests below
-
-test('throws invalid number', async () => {
-  const input = parseInt('foo', 10)
-  await expect(wait(input)).rejects.toThrow('milliseconds not a number')
-})
-
-test('wait 500 ms', async () => {
-  const start = new Date()
-  await wait(500)
-  const end = new Date()
-  var delta = Math.abs(end.getTime() - start.getTime())
-  expect(delta).toBeGreaterThan(450)
-})
-
-// shows how the runner will run a javascript action with env / stdout protocol
-test('test runs', () => {
-  // biome-ignore lint/correctness/noConstantCondition: intentionally disabled test
-  if (false) {
-    process.env.INPUT_MILLISECONDS = '500'
-    const ip = path.join(__dirname, '..', 'lib', 'main.js')
-    const options: cp.ExecSyncOptions = {
-      env: process.env
-    }
-    console.log(cp.execSync(`node ${ip}`, options).toString())
-  }
 })
