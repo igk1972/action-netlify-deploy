@@ -36,6 +36,26 @@ async function findIssueComment(
   return undefined
 }
 
+async function findCommitComment(
+  githubClient: InstanceType<typeof GitHub>,
+  siteId: string,
+  commitSha: string
+): Promise<number | undefined> {
+  const listCommentsRes = await githubClient.rest.repos.listCommentsForCommit({
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    commit_sha: commitSha
+  })
+
+  const commentIdentifier = getCommentIdentifier(siteId)
+  for (const comment of listCommentsRes.data) {
+    if (comment.body?.includes(commentIdentifier)) {
+      return comment.id
+    }
+  }
+  return undefined
+}
+
 async function createGitHubDeployment(
   githubClient: InstanceType<typeof GitHub>,
   environmentUrl: string,
@@ -140,15 +160,32 @@ export async function run(inputs: Inputs): Promise<void> {
     }
     const markdownComment = `${getCommentIdentifier(siteId)}\n${message}`
     const githubClient = getOctokit(githubToken)
+    // On a pull request context.sha is the ephemeral merge commit; the head sha
+    // is the real commit users see, matching the commit status target below.
+    const commitSha = context.payload.pull_request?.head.sha ?? context.sha
 
     if (enableCommitComment) {
       try {
-        await githubClient.rest.repos.createCommitComment({
-          owner: context.repo.owner,
-          repo: context.repo.repo,
-          commit_sha: context.sha,
-          body: markdownComment
-        })
+        const existingCommentId = await findCommitComment(
+          githubClient,
+          siteId,
+          commitSha
+        )
+        if (existingCommentId !== undefined) {
+          await githubClient.rest.repos.updateCommitComment({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            comment_id: existingCommentId,
+            body: markdownComment
+          })
+        } else {
+          await githubClient.rest.repos.createCommitComment({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            commit_sha: commitSha,
+            body: markdownComment
+          })
+        }
       } catch (err) {
         core.error(`Failed to create commit comment: ${err}`)
       }
@@ -203,14 +240,13 @@ export async function run(inputs: Inputs): Promise<void> {
 
     if (inputs.enableCommitStatus()) {
       try {
-        const sha = context.payload.pull_request?.head.sha ?? context.sha
         await githubClient.rest.repos.createCommitStatus({
           owner: context.repo.owner,
           repo: context.repo.repo,
           context: 'Netlify',
           description: 'Netlify deployment',
           state: 'success',
-          sha,
+          sha: commitSha,
           target_url: deployUrl
         })
       } catch (err) {
