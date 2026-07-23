@@ -18,6 +18,12 @@ jobs:
       - uses: actions/checkout@v5
       - run: npm ci
       - run: npm run all
+      - name: Verify dist is up to date
+        run: |
+          if ! git diff --quiet -- dist/; then
+            echo "::error::dist/ is stale. Run 'npm run build' and commit the result."
+            exit 1
+          fi
   test:
     runs-on: ubuntu-24.04
     steps:
