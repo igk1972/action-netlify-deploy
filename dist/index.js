@@ -24510,18 +24510,31 @@ async function hashFileStream(filepath) {
     stream.on("error", reject);
   });
 }
-async function collectFiles(dir, filter) {
+async function collectFiles(dir, filter, statusCb = () => {
+}) {
   const entries = await fs3.promises.readdir(dir, { recursive: true });
   const result = [];
+  const skippedSymlinks = [];
   for (const entry of entries) {
     const relativePath = String(entry);
     const normalized = relativePath.split(path.sep).join("/");
     if (!filter(normalized)) continue;
     const fullPath = path.join(dir, relativePath);
     const lstat2 = await fs3.promises.lstat(fullPath);
-    if (lstat2.isFile() && !lstat2.isSymbolicLink()) {
+    if (lstat2.isSymbolicLink()) {
+      skippedSymlinks.push(normalized);
+    } else if (lstat2.isFile()) {
       result.push({ relativePath, fullPath });
     }
+  }
+  if (skippedSymlinks.length > 0) {
+    const shown = skippedSymlinks.slice(0, 20).join(", ");
+    const more = skippedSymlinks.length > 20 ? ", ..." : "";
+    statusCb({
+      type: "warning",
+      msg: `Skipped ${skippedSymlinks.length} symlink(s) not deployed: ${shown}${more}`,
+      phase: "progress"
+    });
   }
   return result;
 }
@@ -24548,7 +24561,7 @@ async function runConcurrent(items, concurrency, fn) {
 }
 async function hashFiles(dir, concurrentHash, statusCb) {
   statusCb({ type: "hashing", msg: "Hashing files...", phase: "start" });
-  const fileList = await collectFiles(dir, shouldInclude);
+  const fileList = await collectFiles(dir, shouldInclude, statusCb);
   const files = {};
   const fileMap = /* @__PURE__ */ new Map();
   await runConcurrent(
@@ -25077,6 +25090,20 @@ async function findIssueComment(githubClient, siteId) {
   }
   return void 0;
 }
+async function findCommitComment(githubClient, siteId, commitSha) {
+  const listCommentsRes = await githubClient.rest.repos.listCommentsForCommit({
+    owner: context2.repo.owner,
+    repo: context2.repo.repo,
+    commit_sha: commitSha
+  });
+  const commentIdentifier = getCommentIdentifier(siteId);
+  for (const comment of listCommentsRes.data) {
+    if (comment.body?.includes(commentIdentifier)) {
+      return comment.id;
+    }
+  }
+  return void 0;
+}
 async function createGitHubDeployment(githubClient, environmentUrl, environment, description) {
   const deployRef = context2.payload.pull_request?.head.sha ?? context2.sha;
   const deployment = await githubClient.rest.repos.createDeployment({
@@ -25126,6 +25153,11 @@ async function run(inputs) {
     if (functionsFolder && !fs4.existsSync(functionsFolder)) {
       throw new Error(`Functions directory does not exist: ${functionsFolder}`);
     }
+    if (inputs.patchDeploy() && !productionDeploy) {
+      warning(
+        "patch-deploy on a non-production deploy: existing files are taken from the current production deploy, not this draft/branch."
+      );
+    }
     const result = await deploy({
       siteId,
       token: netlifyAuthToken,
@@ -25140,7 +25172,11 @@ async function run(inputs) {
       maxRetry: inputs.maxRetry(),
       deployTimeout: inputs.deployTimeout(),
       statusCb: (status) => {
-        info(status.msg);
+        if (status.type === "warning") {
+          warning(status.msg);
+        } else {
+          info(status.msg);
+        }
       }
     });
     if (productionDeploy && alias !== void 0) {
@@ -25160,14 +25196,29 @@ async function run(inputs) {
     const markdownComment = `${getCommentIdentifier(siteId)}
 ${message}`;
     const githubClient = getOctokit(githubToken);
+    const commitSha = context2.payload.pull_request?.head.sha ?? context2.sha;
     if (enableCommitComment) {
       try {
-        await githubClient.rest.repos.createCommitComment({
-          owner: context2.repo.owner,
-          repo: context2.repo.repo,
-          commit_sha: context2.sha,
-          body: markdownComment
-        });
+        const existingCommentId = await findCommitComment(
+          githubClient,
+          siteId,
+          commitSha
+        );
+        if (existingCommentId !== void 0) {
+          await githubClient.rest.repos.updateCommitComment({
+            owner: context2.repo.owner,
+            repo: context2.repo.repo,
+            comment_id: existingCommentId,
+            body: markdownComment
+          });
+        } else {
+          await githubClient.rest.repos.createCommitComment({
+            owner: context2.repo.owner,
+            repo: context2.repo.repo,
+            commit_sha: commitSha,
+            body: markdownComment
+          });
+        }
       } catch (err2) {
         error(`Failed to create commit comment: ${err2}`);
       }
@@ -25211,14 +25262,13 @@ ${message}`;
     }
     if (inputs.enableCommitStatus()) {
       try {
-        const sha = context2.payload.pull_request?.head.sha ?? context2.sha;
         await githubClient.rest.repos.createCommitStatus({
           owner: context2.repo.owner,
           repo: context2.repo.repo,
           context: "Netlify",
           description: "Netlify deployment",
           state: "success",
-          sha,
+          sha: commitSha,
           target_url: deployUrl
         });
       } catch (err2) {
