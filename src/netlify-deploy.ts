@@ -75,21 +75,36 @@ async function hashFileStream(filepath: string): Promise<string> {
   })
 }
 
-async function collectFiles(
+export async function collectFiles(
   dir: string,
-  filter: (rel: string) => boolean
+  filter: (rel: string) => boolean,
+  statusCb: (status: StatusInfo) => void = () => {}
 ): Promise<{relativePath: string; fullPath: string}[]> {
   const entries = await fs.promises.readdir(dir, {recursive: true})
   const result: {relativePath: string; fullPath: string}[] = []
+  const skippedSymlinks: string[] = []
   for (const entry of entries) {
     const relativePath = String(entry)
     const normalized = relativePath.split(path.sep).join('/')
     if (!filter(normalized)) continue
     const fullPath = path.join(dir, relativePath)
     const lstat = await fs.promises.lstat(fullPath)
-    if (lstat.isFile() && !lstat.isSymbolicLink()) {
+    if (lstat.isSymbolicLink()) {
+      // Symlinks are not followed (a link could point outside the publish dir);
+      // record them so we can warn rather than drop them silently.
+      skippedSymlinks.push(normalized)
+    } else if (lstat.isFile()) {
       result.push({relativePath, fullPath})
     }
+  }
+  if (skippedSymlinks.length > 0) {
+    const shown = skippedSymlinks.slice(0, 20).join(', ')
+    const more = skippedSymlinks.length > 20 ? ', ...' : ''
+    statusCb({
+      type: 'warning',
+      msg: `Skipped ${skippedSymlinks.length} symlink(s) not deployed: ${shown}${more}`,
+      phase: 'progress'
+    })
   }
   return result
 }
@@ -130,7 +145,7 @@ async function hashFiles(
 ): Promise<{files: Record<string, string>; fileMap: Map<string, FileEntry[]>}> {
   statusCb({type: 'hashing', msg: 'Hashing files...', phase: 'start'})
 
-  const fileList = await collectFiles(dir, shouldInclude)
+  const fileList = await collectFiles(dir, shouldInclude, statusCb)
   const files: Record<string, string> = {}
   const fileMap = new Map<string, FileEntry[]>()
 

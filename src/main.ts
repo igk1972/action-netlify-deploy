@@ -134,7 +134,11 @@ export async function run(inputs: Inputs): Promise<void> {
       maxRetry: inputs.maxRetry(),
       deployTimeout: inputs.deployTimeout(),
       statusCb: status => {
-        core.info(status.msg)
+        if (status.type === 'warning') {
+          core.warning(status.msg)
+        } else {
+          core.info(status.msg)
+        }
       }
     })
 

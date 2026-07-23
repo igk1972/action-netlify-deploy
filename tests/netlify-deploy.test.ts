@@ -1,7 +1,12 @@
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 import {
   buildUploadList,
+  collectFiles,
   type FileEntry,
   runConcurrent,
+  type StatusInfo,
   shouldInclude
 } from '../src/netlify-deploy'
 
@@ -125,5 +130,29 @@ describe('buildUploadList', () => {
     )
     expect(uploadList.map(e => e.hash)).toEqual(['fn1'])
     expect(missing).toEqual(['fnX'])
+  })
+})
+
+describe('collectFiles', () => {
+  test('skips symlinks and warns instead of dropping them silently', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'collect-'))
+    try {
+      fs.writeFileSync(path.join(dir, 'real.txt'), 'x')
+      fs.symlinkSync(path.join(dir, 'real.txt'), path.join(dir, 'link.txt'))
+
+      const warnings: StatusInfo[] = []
+      const files = await collectFiles(
+        dir,
+        () => true,
+        s => warnings.push(s)
+      )
+
+      expect(files.map(f => f.relativePath)).toEqual(['real.txt'])
+      expect(
+        warnings.some(w => w.type === 'warning' && w.msg.includes('link.txt'))
+      ).toBe(true)
+    } finally {
+      fs.rmSync(dir, {recursive: true, force: true})
+    }
   })
 })
