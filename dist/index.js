@@ -24488,6 +24488,7 @@ var UPLOAD_MAX_DELAY = 9e4;
 var API_RETRY_STATUSES = [429, 502, 503];
 var API_MAX_RETRY = 3;
 var API_RETRY_DEFAULT_DELAY = 5e3;
+var MANIFEST_RETRY_DELAY = 12e4;
 function shouldInclude(relativePath) {
   const parts = relativePath.split("/");
   for (const part of parts) {
@@ -24687,7 +24688,8 @@ async function apiRequest(token, method, endpoint2, body, binary = false) {
   }
   throw new Error(`Netlify API ${method} ${endpoint2}: max retries exceeded`);
 }
-async function createSiteDeploy(token, siteId, files, functions, opts) {
+async function createSiteDeploy(token, siteId, files, functions, opts, statusCb = () => {
+}) {
   const isAsync = Object.keys(files).length > 100;
   const body = {
     files,
@@ -24697,23 +24699,56 @@ async function createSiteDeploy(token, siteId, files, functions, opts) {
   if (Object.keys(functions).length > 0) body.functions = functions;
   if (opts.branch) body.branch = opts.branch;
   const queryParams = opts.message ? `?title=${encodeURIComponent(opts.message)}` : "";
-  const data = await apiRequest(
-    token,
-    "POST",
-    `/sites/${siteId}/deploys${queryParams}`,
-    body
-  );
-  if (!data || typeof data.id !== "string") {
-    throw new Error("Invalid deploy response: missing id");
-  }
-  return {
-    id: data.id,
-    required: Array.isArray(data.required) ? data.required : [],
-    required_functions: Array.isArray(data.required_functions) ? data.required_functions : [],
-    ssl_url: data.ssl_url ?? "",
-    deploy_ssl_url: data.deploy_ssl_url ?? "",
-    isAsync
+  const url = `${API_BASE}/sites/${siteId}/deploys${queryParams}`;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    "User-Agent": "action-netlify-deploy",
+    "Content-Type": "application/json"
   };
+  const requestBody = JSON.stringify(body);
+  let attempt = 0;
+  while (true) {
+    attempt++;
+    let reason = "unknown error";
+    let fatal;
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers,
+        body: requestBody
+      });
+      if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+        const text = await response.text();
+        fatal = new Error(
+          `Netlify API POST /sites/${siteId}/deploys: ${response.status} ${text.slice(0, 500)}`
+        );
+      } else if (!response.ok) {
+        reason = `HTTP ${response.status}`;
+      } else {
+        const data = await response.json();
+        if (!data || typeof data.id !== "string") {
+          throw new Error("Invalid deploy response: missing id");
+        }
+        return {
+          id: data.id,
+          required: Array.isArray(data.required) ? data.required : [],
+          required_functions: Array.isArray(data.required_functions) ? data.required_functions : [],
+          ssl_url: data.ssl_url ?? "",
+          deploy_ssl_url: data.deploy_ssl_url ?? "",
+          isAsync
+        };
+      }
+    } catch (err2) {
+      reason = err2.message;
+    }
+    if (fatal) throw fatal;
+    statusCb({
+      type: "create-deploy",
+      msg: `Deploy creation failed (attempt ${attempt}): ${reason}. Retrying in 2 min...`,
+      phase: "progress"
+    });
+    await new Promise((r) => setTimeout(r, MANIFEST_RETRY_DELAY));
+  }
 }
 async function uploadWithRetry(token, deployId, entry, maxRetry) {
   const encodedPath = encodePath(entry.normalizedPath);
@@ -24796,17 +24831,57 @@ async function pollDeploy(token, siteId, deployId, timeout, statusCb) {
   }
   throw new Error(`Deploy timed out after ${timeout} seconds`);
 }
-async function fetchSiteFiles(token, siteId) {
-  const data = await apiRequest(token, "GET", `/sites/${siteId}/files`);
-  const files = {};
-  if (Array.isArray(data)) {
-    for (const file of data) {
-      if (file.path && file.sha) {
-        files[file.path] = file.sha;
+async function fetchSiteFiles(token, siteId, statusCb = () => {
+}) {
+  const url = `${API_BASE}/sites/${siteId}/files`;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    "User-Agent": "action-netlify-deploy"
+  };
+  let attempt = 0;
+  while (true) {
+    attempt++;
+    let reason = "unknown error";
+    let fatal;
+    try {
+      const response = await fetch(url, { headers });
+      if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+        const text = await response.text();
+        fatal = new Error(
+          `Netlify API GET /sites/${siteId}/files: ${response.status} ${text.slice(0, 500)}`
+        );
+      } else if (!response.ok) {
+        reason = `HTTP ${response.status}`;
+      } else {
+        const text = await response.text();
+        const sizeMb = (Buffer.byteLength(text) / 1024 / 1024).toFixed(1);
+        const data = JSON.parse(text);
+        const files = {};
+        if (Array.isArray(data)) {
+          for (const file of data) {
+            if (file.path && file.sha) {
+              files[file.path] = file.sha;
+            }
+          }
+        }
+        statusCb({
+          type: "patch",
+          msg: `Existing deploy manifest: ${Object.keys(files).length} files, ${sizeMb} MB`,
+          phase: "progress"
+        });
+        return files;
       }
+    } catch (err2) {
+      reason = err2.message;
     }
+    if (fatal) throw fatal;
+    statusCb({
+      type: "patch",
+      msg: `Manifest fetch failed (attempt ${attempt}): ${reason}. Retrying in 2 min...`,
+      phase: "progress"
+    });
+    await new Promise((r) => setTimeout(r, MANIFEST_RETRY_DELAY));
   }
-  return files;
 }
 async function waitForPrepared(token, siteId, deployId, timeout, statusCb) {
   statusCb({
@@ -24875,7 +24950,7 @@ async function deploy(options) {
       msg: "Fetching existing deploy manifest...",
       phase: "start"
     });
-    const existingFiles = await fetchSiteFiles(token, siteId);
+    const existingFiles = await fetchSiteFiles(token, siteId, statusCb);
     let preserved = 0;
     for (const [filePath, hash] of Object.entries(existingFiles)) {
       if (!(filePath in files)) {
@@ -24901,11 +24976,14 @@ async function deploy(options) {
       phase: "start"
     });
     const deployStartTime = Date.now();
-    const siteDeploy = await createSiteDeploy(token, siteId, files, functions, {
-      draft,
-      message,
-      branch
-    });
+    const siteDeploy = await createSiteDeploy(
+      token,
+      siteId,
+      files,
+      functions,
+      { draft, message, branch },
+      statusCb
+    );
     let { required, required_functions } = siteDeploy;
     if (siteDeploy.isAsync) {
       const prepared = await waitForPrepared(
