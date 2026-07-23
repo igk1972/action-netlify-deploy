@@ -44,7 +44,7 @@ export interface DeployOptions {
   statusCb?: (status: StatusInfo) => void
 }
 
-interface FileEntry {
+export interface FileEntry {
   normalizedPath: string
   filepath: string
   hash: string
@@ -637,6 +637,30 @@ async function waitForPrepared(
   throw new Error(`Deploy preparation timed out after ${timeout} seconds`)
 }
 
+// Map the SHAs Netlify requested to local files/functions to upload. Any
+// required SHA absent from the maps is content we cannot supply (e.g. a
+// preserved remote file in patch mode) and is reported via `missing`.
+export function buildUploadList(
+  required: string[],
+  fileMap: Map<string, FileEntry[]>,
+  requiredFunctions: string[],
+  fnMap: Map<string, FileEntry>
+): {uploadList: FileEntry[]; missing: string[]} {
+  const uploadList: FileEntry[] = []
+  const missing: string[] = []
+  for (const sha of required) {
+    const entries = fileMap.get(sha)
+    if (entries) uploadList.push(entries[0])
+    else missing.push(sha)
+  }
+  for (const sha of requiredFunctions) {
+    const entry = fnMap.get(sha)
+    if (entry) uploadList.push(entry)
+    else missing.push(sha)
+  }
+  return {uploadList, missing}
+}
+
 export async function deploy(options: DeployOptions): Promise<DeployResult> {
   const {
     siteId,
@@ -732,15 +756,22 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
       phase: 'stop'
     })
 
-    // Step 3: Build upload list
-    const uploadList: FileEntry[] = []
-    for (const sha of required) {
-      const entries = fileMap.get(sha)
-      if (entries) uploadList.push(entries[0])
-    }
-    for (const sha of required_functions) {
-      const entry = fnMap.get(sha)
-      if (entry) uploadList.push(entry)
+    // Step 3: Build upload list. A required SHA missing from the local maps is
+    // a file Netlify needs but we cannot supply (e.g. a preserved remote file in
+    // patch mode); uploading a partial set would hang until the deploy times
+    // out, so fail fast with a clear error instead.
+    const {uploadList, missing} = buildUploadList(
+      required,
+      fileMap,
+      required_functions,
+      fnMap
+    )
+    if (missing.length > 0) {
+      throw new Error(
+        `Netlify requires ${missing.length} file(s)/function(s) that are not available locally ` +
+          `(e.g. ${missing.slice(0, 5).join(', ')}). In patch mode this means the existing deploy ` +
+          'references content no longer on the CDN; retry, or run a full (non-patch) deploy.'
+      )
     }
 
     // Step 4: Upload

@@ -1,4 +1,9 @@
-import {runConcurrent, shouldInclude} from '../src/netlify-deploy'
+import {
+  buildUploadList,
+  type FileEntry,
+  runConcurrent,
+  shouldInclude
+} from '../src/netlify-deploy'
 
 describe('shouldInclude', () => {
   test('includes regular files', () => {
@@ -72,5 +77,53 @@ describe('runConcurrent', () => {
       order.push(item)
     })
     expect(order).toEqual([1, 2, 3])
+  })
+})
+
+describe('buildUploadList', () => {
+  const entry = (hash: string): FileEntry => ({
+    normalizedPath: `path-${hash}`,
+    filepath: `/tmp/${hash}`,
+    hash,
+    assetType: 'file'
+  })
+
+  test('collects required files present in the map', () => {
+    const fileMap = new Map<string, FileEntry[]>([
+      ['a', [entry('a')]],
+      ['b', [entry('b')]]
+    ])
+    const {uploadList, missing} = buildUploadList(
+      ['a', 'b'],
+      fileMap,
+      [],
+      new Map()
+    )
+    expect(uploadList.map(e => e.hash)).toEqual(['a', 'b'])
+    expect(missing).toEqual([])
+  })
+
+  test('reports required SHAs absent from the maps as missing', () => {
+    const fileMap = new Map<string, FileEntry[]>([['a', [entry('a')]]])
+    const {uploadList, missing} = buildUploadList(
+      ['a', 'ghost'],
+      fileMap,
+      [],
+      new Map()
+    )
+    expect(uploadList.map(e => e.hash)).toEqual(['a'])
+    expect(missing).toEqual(['ghost'])
+  })
+
+  test('reports missing functions too', () => {
+    const fnMap = new Map<string, FileEntry>([['fn1', entry('fn1')]])
+    const {uploadList, missing} = buildUploadList(
+      [],
+      new Map(),
+      ['fn1', 'fnX'],
+      fnMap
+    )
+    expect(uploadList.map(e => e.hash)).toEqual(['fn1'])
+    expect(missing).toEqual(['fnX'])
   })
 })
