@@ -15,6 +15,7 @@ const UPLOAD_MAX_DELAY = 90_000
 const API_RETRY_STATUSES = [429, 502, 503]
 const API_MAX_RETRY = 3
 const API_RETRY_DEFAULT_DELAY = 5000
+const MANIFEST_RETRY_DELAY = 120_000
 
 export interface DeployResult {
   deployId: string
@@ -321,7 +322,8 @@ async function createSiteDeploy(
   siteId: string,
   files: Record<string, string>,
   functions: Record<string, string>,
-  opts: {draft?: boolean; message?: string; branch?: string}
+  opts: {draft?: boolean; message?: string; branch?: string},
+  statusCb: (status: StatusInfo) => void = () => {}
 ): Promise<DeployResponse> {
   const isAsync = Object.keys(files).length > 100
   const body: Record<string, unknown> = {
@@ -336,26 +338,68 @@ async function createSiteDeploy(
     ? `?title=${encodeURIComponent(opts.message)}`
     : ''
 
-  const data = (await apiRequest(
-    token,
-    'POST',
-    `/sites/${siteId}/deploys${queryParams}`,
-    body
-  )) as Record<string, unknown>
-
-  if (!data || typeof data.id !== 'string') {
-    throw new Error('Invalid deploy response: missing id')
+  const url = `${API_BASE}/sites/${siteId}/deploys${queryParams}`
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'User-Agent': 'action-netlify-deploy',
+    'Content-Type': 'application/json'
   }
+  const requestBody = JSON.stringify(body)
 
-  return {
-    id: data.id,
-    required: Array.isArray(data.required) ? data.required : [],
-    required_functions: Array.isArray(data.required_functions)
-      ? data.required_functions
-      : [],
-    ssl_url: (data.ssl_url as string) ?? '',
-    deploy_ssl_url: (data.deploy_ssl_url as string) ?? '',
-    isAsync
+  // Sending the (potentially tens of MB) manifest can intermittently fail, so
+  // retry indefinitely on any transient error; only a 4xx (bad token, invalid
+  // manifest) is fatal. A retry may create a duplicate deploy if a prior attempt
+  // succeeded but its response was lost.
+  let attempt = 0
+  while (true) {
+    attempt++
+    let reason = 'unknown error'
+    let fatal: Error | undefined
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: requestBody
+      })
+      if (
+        response.status >= 400 &&
+        response.status < 500 &&
+        response.status !== 429
+      ) {
+        const text = await response.text()
+        fatal = new Error(
+          `Netlify API POST /sites/${siteId}/deploys: ${response.status} ${text.slice(0, 500)}`
+        )
+      } else if (!response.ok) {
+        reason = `HTTP ${response.status}`
+      } else {
+        const data = (await response.json()) as Record<string, unknown>
+        if (!data || typeof data.id !== 'string') {
+          throw new Error('Invalid deploy response: missing id')
+        }
+        return {
+          id: data.id,
+          required: Array.isArray(data.required) ? data.required : [],
+          required_functions: Array.isArray(data.required_functions)
+            ? data.required_functions
+            : [],
+          ssl_url: (data.ssl_url as string) ?? '',
+          deploy_ssl_url: (data.deploy_ssl_url as string) ?? '',
+          isAsync
+        }
+      }
+    } catch (err) {
+      reason = (err as Error).message
+    }
+
+    if (fatal) throw fatal
+
+    statusCb({
+      type: 'create-deploy',
+      msg: `Deploy creation failed (attempt ${attempt}): ${reason}. Retrying in 2 min...`,
+      phase: 'progress'
+    })
+    await new Promise(r => setTimeout(r, MANIFEST_RETRY_DELAY))
   }
 }
 
@@ -475,18 +519,68 @@ async function pollDeploy(
 
 async function fetchSiteFiles(
   token: string,
-  siteId: string
+  siteId: string,
+  statusCb: (status: StatusInfo) => void = () => {}
 ): Promise<Record<string, string>> {
-  const data = await apiRequest(token, 'GET', `/sites/${siteId}/files`)
-  const files: Record<string, string> = {}
-  if (Array.isArray(data)) {
-    for (const file of data as {path?: string; sha?: string}[]) {
-      if (file.path && file.sha) {
-        files[file.path] = file.sha
-      }
-    }
+  const url = `${API_BASE}/sites/${siteId}/files`
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'User-Agent': 'action-netlify-deploy'
   }
-  return files
+
+  // The manifest can be tens of MB and the endpoint intermittently 500s or
+  // truncates the body. Retry indefinitely with a long pause; only a 4xx
+  // (bad token, missing site) is treated as fatal since it can never recover.
+  let attempt = 0
+  while (true) {
+    attempt++
+    let reason = 'unknown error'
+    let fatal: Error | undefined
+    try {
+      const response = await fetch(url, {headers})
+      if (
+        response.status >= 400 &&
+        response.status < 500 &&
+        response.status !== 429
+      ) {
+        const text = await response.text()
+        fatal = new Error(
+          `Netlify API GET /sites/${siteId}/files: ${response.status} ${text.slice(0, 500)}`
+        )
+      } else if (!response.ok) {
+        reason = `HTTP ${response.status}`
+      } else {
+        const text = await response.text()
+        const sizeMb = (Buffer.byteLength(text) / 1024 / 1024).toFixed(1)
+        const data = JSON.parse(text)
+        const files: Record<string, string> = {}
+        if (Array.isArray(data)) {
+          for (const file of data as {path?: string; sha?: string}[]) {
+            if (file.path && file.sha) {
+              files[file.path] = file.sha
+            }
+          }
+        }
+        statusCb({
+          type: 'patch',
+          msg: `Existing deploy manifest: ${Object.keys(files).length} files, ${sizeMb} MB`,
+          phase: 'progress'
+        })
+        return files
+      }
+    } catch (err) {
+      reason = (err as Error).message
+    }
+
+    if (fatal) throw fatal
+
+    statusCb({
+      type: 'patch',
+      msg: `Manifest fetch failed (attempt ${attempt}): ${reason}. Retrying in 2 min...`,
+      phase: 'progress'
+    })
+    await new Promise(r => setTimeout(r, MANIFEST_RETRY_DELAY))
+  }
 }
 
 async function waitForPrepared(
@@ -580,7 +674,7 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
       msg: 'Fetching existing deploy manifest...',
       phase: 'start'
     })
-    const existingFiles = await fetchSiteFiles(token, siteId)
+    const existingFiles = await fetchSiteFiles(token, siteId, statusCb)
     let preserved = 0
     for (const [filePath, hash] of Object.entries(existingFiles)) {
       if (!(filePath in files)) {
@@ -609,11 +703,14 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
       phase: 'start'
     })
     const deployStartTime = Date.now()
-    const siteDeploy = await createSiteDeploy(token, siteId, files, functions, {
-      draft,
-      message,
-      branch
-    })
+    const siteDeploy = await createSiteDeploy(
+      token,
+      siteId,
+      files,
+      functions,
+      {draft, message, branch},
+      statusCb
+    )
 
     // For async deploys, wait until Netlify finishes diffing to get real required lists
     let {required, required_functions} = siteDeploy
