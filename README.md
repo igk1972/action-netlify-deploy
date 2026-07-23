@@ -27,7 +27,7 @@ jobs:
 
       # Build your site...
 
-      - uses: your-username/action-netlify-deploy@v1
+      - uses: igk1972/action-netlify-deploy@v1
         with:
           publish-dir: './dist'
           production-branch: main
@@ -41,7 +41,7 @@ jobs:
 ### With functions
 
 ```yaml
-      - uses: your-username/action-netlify-deploy@v1
+      - uses: igk1972/action-netlify-deploy@v1
         with:
           publish-dir: './dist'
           functions-dir: './functions'
