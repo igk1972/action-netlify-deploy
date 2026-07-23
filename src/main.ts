@@ -120,6 +120,13 @@ export async function run(inputs: Inputs): Promise<void> {
       throw new Error(`Functions directory does not exist: ${functionsFolder}`)
     }
 
+    if (inputs.patchDeploy() && !productionDeploy) {
+      core.warning(
+        'patch-deploy on a non-production deploy: existing files are taken from ' +
+          'the current production deploy, not this draft/branch.'
+      )
+    }
+
     const result = await deploy({
       siteId,
       token: netlifyAuthToken,
