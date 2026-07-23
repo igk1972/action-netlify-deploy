@@ -24917,6 +24917,21 @@ async function waitForPrepared(token, siteId, deployId, timeout, statusCb) {
   }
   throw new Error(`Deploy preparation timed out after ${timeout} seconds`);
 }
+function buildUploadList(required, fileMap, requiredFunctions, fnMap) {
+  const uploadList = [];
+  const missing = [];
+  for (const sha of required) {
+    const entries = fileMap.get(sha);
+    if (entries) uploadList.push(entries[0]);
+    else missing.push(sha);
+  }
+  for (const sha of requiredFunctions) {
+    const entry = fnMap.get(sha);
+    if (entry) uploadList.push(entry);
+    else missing.push(sha);
+  }
+  return { uploadList, missing };
+}
 async function deploy(options) {
   const {
     siteId,
@@ -25001,14 +25016,16 @@ async function deploy(options) {
       msg: `CDN requesting ${required.length} files${required_functions.length ? ` and ${required_functions.length} functions` : ""}`,
       phase: "stop"
     });
-    const uploadList = [];
-    for (const sha of required) {
-      const entries = fileMap.get(sha);
-      if (entries) uploadList.push(entries[0]);
-    }
-    for (const sha of required_functions) {
-      const entry = fnMap.get(sha);
-      if (entry) uploadList.push(entry);
+    const { uploadList, missing } = buildUploadList(
+      required,
+      fileMap,
+      required_functions,
+      fnMap
+    );
+    if (missing.length > 0) {
+      throw new Error(
+        `Netlify requires ${missing.length} file(s)/function(s) that are not available locally (e.g. ${missing.slice(0, 5).join(", ")}). In patch mode this means the existing deploy references content no longer on the CDN; retry, or run a full (non-patch) deploy.`
+      );
     }
     if (uploadList.length > 0) {
       await uploadEntries(
