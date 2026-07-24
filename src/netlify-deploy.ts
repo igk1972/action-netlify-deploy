@@ -269,7 +269,8 @@ async function apiRequest(
   method: string,
   endpoint: string,
   body?: unknown,
-  binary = false
+  binary = false,
+  statusCb: (status: StatusInfo) => void = () => {}
 ): Promise<unknown> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
@@ -302,6 +303,11 @@ async function apiRequest(
       const delay = retryAfter
         ? Number.parseInt(retryAfter, 10) * 1000
         : API_RETRY_DEFAULT_DELAY * (attempt + 1)
+      statusCb({
+        type: 'retry',
+        msg: `Netlify API ${method} ${endpoint} returned ${response.status}; retry ${attempt + 1}/${API_MAX_RETRY} in ${Math.round(delay / 1000)}s`,
+        phase: 'progress'
+      })
       await new Promise(r => setTimeout(r, delay))
       continue
     }
@@ -422,7 +428,8 @@ async function uploadWithRetry(
   token: string,
   deployId: string,
   entry: FileEntry,
-  maxRetry: number
+  maxRetry: number,
+  statusCb: (status: StatusInfo) => void = () => {}
 ): Promise<void> {
   const encodedPath = encodePath(entry.normalizedPath)
   const endpoint =
@@ -434,7 +441,7 @@ async function uploadWithRetry(
   for (let attempt = 0; attempt <= maxRetry; attempt++) {
     try {
       const content = await fs.promises.readFile(entry.filepath)
-      await apiRequest(token, 'PUT', endpoint, content, true)
+      await apiRequest(token, 'PUT', endpoint, content, true, statusCb)
       return
     } catch (err) {
       lastError = err as Error
@@ -443,6 +450,11 @@ async function uploadWithRetry(
           UPLOAD_INITIAL_DELAY * 1.5 ** attempt * (0.5 + Math.random() * 0.5),
           UPLOAD_MAX_DELAY
         )
+        statusCb({
+          type: 'retry',
+          msg: `Retry upload ${entry.normalizedPath} (${attempt + 1}/${maxRetry}) in ${Math.round(delay / 1000)}s: ${lastError.message}`,
+          phase: 'progress'
+        })
         await new Promise(r => setTimeout(r, delay))
       }
     }
@@ -474,7 +486,7 @@ async function uploadEntries(
       msg: `(${uploaded}/${uploadList.length}) Uploading ${entry.normalizedPath}...`,
       phase: 'progress'
     })
-    await uploadWithRetry(token, deployId, entry, maxRetry)
+    await uploadWithRetry(token, deployId, entry, maxRetry, statusCb)
   })
 
   statusCb({
@@ -502,7 +514,10 @@ async function pollDeploy(
     const data = (await apiRequest(
       token,
       'GET',
-      `/sites/${siteId}/deploys/${deployId}`
+      `/sites/${siteId}/deploys/${deployId}`,
+      undefined,
+      false,
+      statusCb
     )) as Record<string, unknown>
 
     const state = data.state as string
@@ -616,7 +631,10 @@ async function waitForPrepared(
     const data = (await apiRequest(
       token,
       'GET',
-      `/sites/${siteId}/deploys/${deployId}`
+      `/sites/${siteId}/deploys/${deployId}`,
+      undefined,
+      false,
+      statusCb
     )) as Record<string, unknown>
 
     const state = data.state as string
