@@ -24660,7 +24660,8 @@ async function cleanupTmpFiles(tmpFiles) {
 function encodePath(normalizedPath) {
   return normalizedPath.split("/").map(encodeURIComponent).join("/");
 }
-async function apiRequest(token, method, endpoint2, body, binary = false) {
+async function apiRequest(token, method, endpoint2, body, binary = false, statusCb = () => {
+}) {
   const headers = {
     Authorization: `Bearer ${token}`,
     "User-Agent": "action-netlify-deploy"
@@ -24684,6 +24685,11 @@ async function apiRequest(token, method, endpoint2, body, binary = false) {
     if (API_RETRY_STATUSES.includes(response.status) && attempt < API_MAX_RETRY) {
       const retryAfter = response.headers.get("retry-after");
       const delay = retryAfter ? Number.parseInt(retryAfter, 10) * 1e3 : API_RETRY_DEFAULT_DELAY * (attempt + 1);
+      statusCb({
+        type: "retry",
+        msg: `Netlify API ${method} ${endpoint2} returned ${response.status}; retry ${attempt + 1}/${API_MAX_RETRY} in ${Math.round(delay / 1e3)}s`,
+        phase: "progress"
+      });
       await new Promise((r) => setTimeout(r, delay));
       continue;
     }
@@ -24763,14 +24769,15 @@ async function createSiteDeploy(token, siteId, files, functions, opts, statusCb 
     await new Promise((r) => setTimeout(r, MANIFEST_RETRY_DELAY));
   }
 }
-async function uploadWithRetry(token, deployId, entry, maxRetry) {
+async function uploadWithRetry(token, deployId, entry, maxRetry, statusCb = () => {
+}) {
   const encodedPath = encodePath(entry.normalizedPath);
   const endpoint2 = entry.assetType === "function" ? `/deploys/${deployId}/functions/${encodedPath}` : `/deploys/${deployId}/files/${encodedPath}`;
   let lastError;
   for (let attempt = 0; attempt <= maxRetry; attempt++) {
     try {
       const content = await fs3.promises.readFile(entry.filepath);
-      await apiRequest(token, "PUT", endpoint2, content, true);
+      await apiRequest(token, "PUT", endpoint2, content, true, statusCb);
       return;
     } catch (err2) {
       lastError = err2;
@@ -24779,6 +24786,11 @@ async function uploadWithRetry(token, deployId, entry, maxRetry) {
           UPLOAD_INITIAL_DELAY * 1.5 ** attempt * (0.5 + Math.random() * 0.5),
           UPLOAD_MAX_DELAY
         );
+        statusCb({
+          type: "retry",
+          msg: `Retry upload ${entry.normalizedPath} (${attempt + 1}/${maxRetry}) in ${Math.round(delay / 1e3)}s: ${lastError.message}`,
+          phase: "progress"
+        });
         await new Promise((r) => setTimeout(r, delay));
       }
     }
@@ -24801,7 +24813,7 @@ async function uploadEntries(token, deployId, uploadList, concurrentUpload, maxR
       msg: `(${uploaded}/${uploadList.length}) Uploading ${entry.normalizedPath}...`,
       phase: "progress"
     });
-    await uploadWithRetry(token, deployId, entry, maxRetry);
+    await uploadWithRetry(token, deployId, entry, maxRetry, statusCb);
   });
   statusCb({
     type: "upload",
@@ -24820,7 +24832,10 @@ async function pollDeploy(token, siteId, deployId, timeout, statusCb) {
     const data = await apiRequest(
       token,
       "GET",
-      `/sites/${siteId}/deploys/${deployId}`
+      `/sites/${siteId}/deploys/${deployId}`,
+      void 0,
+      false,
+      statusCb
     );
     const state = data.state;
     if (state === "ready") {
@@ -24907,7 +24922,10 @@ async function waitForPrepared(token, siteId, deployId, timeout, statusCb) {
     const data = await apiRequest(
       token,
       "GET",
-      `/sites/${siteId}/deploys/${deployId}`
+      `/sites/${siteId}/deploys/${deployId}`,
+      void 0,
+      false,
+      statusCb
     );
     const state = data.state;
     if (state === "prepared" || state === "uploading" || state === "uploaded" || state === "ready") {
