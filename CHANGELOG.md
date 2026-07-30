@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## [1.3.0] - 2026-07-30
+
+### Added
+- `manifest-cache-path` input: caches the production deploy manifest in a JSON file so `patch-deploy` can skip the slow and flaky manifest request. The cache is only used while it still matches the site's current published deploy, and is written after every production deploy
+- README section on patch deploys and the manifest cache, plus the missing `patch-deploy` row in the inputs table
+
 ## [1.2.1] - 2026-07-24
 
 ### Added
