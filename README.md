@@ -54,6 +54,37 @@ jobs:
 
 > **Note:** `functions-dir` should point to a directory with pre-built, ready-to-deploy function files or directories. No bundling is performed by this action.
 
+### Patch deploys
+
+With `patch-deploy: true` the action merges the publish directory into the current production deploy instead of replacing it, so paths you do not build this run are preserved. The existing manifest comes from the Netlify API — a request that can take minutes on a large site and occasionally fails and gets retried.
+
+`manifest-cache-path` points at a JSON file that keeps a copy of that manifest, so the API call can be skipped:
+
+```yaml
+      - uses: actions/cache@v4
+        with:
+          path: .netlify-manifest.json
+          key: netlify-manifest-${{ github.run_id }}
+          restore-keys: |
+            netlify-manifest-
+
+      - uses: igk1972/action-netlify-deploy@v1
+        with:
+          publish-dir: './dist'
+          production-branch: main
+          patch-deploy: true
+          manifest-cache-path: .netlify-manifest.json
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+```
+
+The cache records which deploy the manifest belongs to and is only used when it still matches the site's current published deploy; anything else (missing file, deploy published elsewhere, unreadable content) falls back to the API. It is written after every production deploy, patch or not.
+
+Note that the cached manifest is the file set this action sent to Netlify. If a deploy is created by something other than this action, the ids stop matching and the cache is ignored — but the cache file itself is a convenience, not a source of truth, and deleting it is always safe.
+
+The cache key must rotate (`github.run_id` above): `actions/cache` skips the save step on an exact key hit, so a static key would freeze the first manifest in place and expire it 30 days later.
+
 ## Inputs
 
 | Input | Required | Default | Description |
@@ -73,6 +104,8 @@ jobs:
 | `github-deployment-environment` | No | | Custom environment name |
 | `github-deployment-description` | No | | Custom deployment description |
 | `fails-without-credentials` | No | `false` | Fail if credentials missing |
+| `patch-deploy` | No | `false` | Merge local files into the existing deploy instead of replacing it |
+| `manifest-cache-path` | No | | JSON file caching the production deploy manifest |
 | `concurrent-upload` | No | `5` | Parallel file uploads |
 | `concurrent-hash` | No | `100` | Parallel hash operations |
 | `max-retry` | No | `5` | Upload retry attempts |
