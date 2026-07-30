@@ -18,6 +18,7 @@ export interface Inputs {
   githubDeploymentDescription(): string | undefined
   failsWithoutCredentials(): boolean
   patchDeploy(): boolean
+  manifestCachePath(): string | undefined
   concurrentUpload(): number
   concurrentHash(): number
   maxRetry(): number
@@ -74,6 +75,9 @@ export const defaultInputs: Inputs = {
   },
   patchDeploy(): boolean {
     return core.getInput('patch-deploy') === 'true'
+  },
+  manifestCachePath(): string | undefined {
+    return core.getInput('manifest-cache-path') || undefined
   },
   concurrentUpload(): number {
     const val = Number.parseInt(core.getInput('concurrent-upload'), 10)

@@ -47,6 +47,9 @@ inputs:
   patch-deploy:
     description: Patch mode - merge local files into existing deploy instead of full replace
     required: false
+  manifest-cache-path:
+    description: Path to a JSON file caching the production deploy manifest (read in patch mode, written after every production deploy)
+    required: false
   fails-without-credentials:
     description: Fails if no credentials provided
     required: false

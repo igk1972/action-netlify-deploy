@@ -5,6 +5,7 @@ import {
   buildUploadList,
   collectFiles,
   type FileEntry,
+  parseManifestCache,
   runConcurrent,
   type StatusInfo,
   shouldInclude
@@ -130,6 +131,62 @@ describe('buildUploadList', () => {
     )
     expect(uploadList.map(e => e.hash)).toEqual(['fn1'])
     expect(missing).toEqual(['fnX'])
+  })
+})
+
+describe('parseManifestCache', () => {
+  const cache = (overrides: Record<string, unknown> = {}): string =>
+    JSON.stringify({
+      version: 1,
+      siteId: 'site-1',
+      deployId: 'deploy-1',
+      files: {'/index.html': 'abc'},
+      ...overrides
+    })
+
+  test('returns the files when site and deploy match', () => {
+    expect(parseManifestCache(cache(), 'site-1', 'deploy-1')).toEqual({
+      '/index.html': 'abc'
+    })
+  })
+
+  test('rejects a manifest from another deploy', () => {
+    expect(parseManifestCache(cache(), 'site-1', 'deploy-2')).toBeUndefined()
+  })
+
+  test('rejects a manifest from another site', () => {
+    expect(parseManifestCache(cache(), 'site-2', 'deploy-1')).toBeUndefined()
+  })
+
+  test('rejects an unknown cache version', () => {
+    expect(
+      parseManifestCache(cache({version: 2}), 'site-1', 'deploy-1')
+    ).toBeUndefined()
+  })
+
+  test('rejects malformed JSON', () => {
+    expect(
+      parseManifestCache('{not json', 'site-1', 'deploy-1')
+    ).toBeUndefined()
+  })
+
+  test('rejects files that are not a string map', () => {
+    expect(
+      parseManifestCache(cache({files: ['/index.html']}), 'site-1', 'deploy-1')
+    ).toBeUndefined()
+    expect(
+      parseManifestCache(
+        cache({files: {'/index.html': 42}}),
+        'site-1',
+        'deploy-1'
+      )
+    ).toBeUndefined()
+  })
+
+  test('accepts an empty manifest', () => {
+    expect(
+      parseManifestCache(cache({files: {}}), 'site-1', 'deploy-1')
+    ).toEqual({})
   })
 })
 

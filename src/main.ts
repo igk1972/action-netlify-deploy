@@ -127,6 +127,8 @@ export async function run(inputs: Inputs): Promise<void> {
       )
     }
 
+    const manifestCachePath = inputs.manifestCachePath()
+
     const result = await deploy({
       siteId,
       token: netlifyAuthToken,
@@ -134,6 +136,9 @@ export async function run(inputs: Inputs): Promise<void> {
       fnDir: functionsFolder,
       draft: !productionDeploy,
       patch: inputs.patchDeploy(),
+      manifestCachePath: manifestCachePath
+        ? path.resolve(process.cwd(), manifestCachePath)
+        : undefined,
       message: deployMessage,
       branch: productionDeploy ? undefined : alias,
       concurrentUpload: inputs.concurrentUpload(),

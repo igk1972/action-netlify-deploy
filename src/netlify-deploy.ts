@@ -16,6 +16,7 @@ const API_RETRY_STATUSES = [429, 502, 503]
 const API_MAX_RETRY = 3
 const API_RETRY_DEFAULT_DELAY = 5000
 const MANIFEST_RETRY_DELAY = 120_000
+const MANIFEST_CACHE_VERSION = 1
 
 export interface DeployResult {
   deployId: string
@@ -35,6 +36,7 @@ export interface DeployOptions {
   fnDir?: string
   draft?: boolean
   patch?: boolean
+  manifestCachePath?: string
   message?: string
   branch?: string
   concurrentUpload?: number
@@ -42,6 +44,13 @@ export interface DeployOptions {
   maxRetry?: number
   deployTimeout?: number
   statusCb?: (status: StatusInfo) => void
+}
+
+export interface ManifestCache {
+  version: number
+  siteId: string
+  deployId: string
+  files: Record<string, string>
 }
 
 export interface FileEntry {
@@ -613,6 +622,136 @@ async function fetchSiteFiles(
   }
 }
 
+// A cached manifest is only usable for the exact deploy it was written from:
+// patch mode merges local files over it, so a manifest belonging to any other
+// deploy would resurrect deleted files or drop live ones. Anything unexpected
+// invalidates the cache rather than raising - the API remains the source of truth.
+export function parseManifestCache(
+  raw: string,
+  siteId: string,
+  deployId: string
+): Record<string, string> | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+  if (!parsed || typeof parsed !== 'object') return undefined
+  const cache = parsed as Partial<ManifestCache>
+  if (cache.version !== MANIFEST_CACHE_VERSION) return undefined
+  if (cache.siteId !== siteId || cache.deployId !== deployId) return undefined
+  const files = cache.files
+  if (!files || typeof files !== 'object' || Array.isArray(files)) {
+    return undefined
+  }
+  for (const hash of Object.values(files)) {
+    if (typeof hash !== 'string') return undefined
+  }
+  return files as Record<string, string>
+}
+
+async function fetchPublishedDeployId(
+  token: string,
+  siteId: string,
+  statusCb: (status: StatusInfo) => void
+): Promise<string | undefined> {
+  try {
+    const site = (await apiRequest(
+      token,
+      'GET',
+      `/sites/${siteId}`,
+      undefined,
+      false,
+      statusCb
+    )) as {published_deploy?: {id?: string}}
+    return site?.published_deploy?.id
+  } catch (err) {
+    statusCb({
+      type: 'patch',
+      msg: `Could not read the published deploy id (${(err as Error).message}); ignoring the manifest cache`,
+      phase: 'progress'
+    })
+    return undefined
+  }
+}
+
+async function readManifestCache(
+  cachePath: string,
+  token: string,
+  siteId: string,
+  statusCb: (status: StatusInfo) => void
+): Promise<Record<string, string> | undefined> {
+  let raw: string
+  try {
+    raw = await fs.promises.readFile(cachePath, 'utf8')
+  } catch {
+    statusCb({
+      type: 'patch',
+      msg: `No manifest cache at ${cachePath}; fetching from the API`,
+      phase: 'progress'
+    })
+    return undefined
+  }
+
+  const deployId = await fetchPublishedDeployId(token, siteId, statusCb)
+  if (!deployId) return undefined
+
+  const files = parseManifestCache(raw, siteId, deployId)
+  if (!files) {
+    statusCb({
+      type: 'patch',
+      msg: `Manifest cache at ${cachePath} does not match published deploy ${deployId}; fetching from the API`,
+      phase: 'progress'
+    })
+    return undefined
+  }
+
+  statusCb({
+    type: 'patch',
+    msg: `Manifest cache hit for deploy ${deployId}: ${Object.keys(files).length} files`,
+    phase: 'progress'
+  })
+  return files
+}
+
+async function writeManifestCache(
+  cachePath: string,
+  siteId: string,
+  deployId: string,
+  files: Record<string, string>,
+  statusCb: (status: StatusInfo) => void
+): Promise<void> {
+  const cache: ManifestCache = {
+    version: MANIFEST_CACHE_VERSION,
+    siteId,
+    deployId,
+    files
+  }
+  const tmpPath = `${cachePath}.tmp`
+  try {
+    await fs.promises.mkdir(path.dirname(path.resolve(cachePath)), {
+      recursive: true
+    })
+    // Write through a temp file so a cancelled job cannot leave a truncated
+    // manifest behind that the next run would have to parse and reject.
+    await fs.promises.writeFile(tmpPath, JSON.stringify(cache))
+    await fs.promises.rename(tmpPath, cachePath)
+    statusCb({
+      type: 'patch',
+      msg: `Cached manifest of deploy ${deployId} (${Object.keys(files).length} files) to ${cachePath}`,
+      phase: 'progress'
+    })
+  } catch (err) {
+    await fs.promises.unlink(tmpPath).catch(() => {})
+    statusCb({
+      type: 'warning',
+      msg: `Failed to write the manifest cache to ${cachePath}: ${(err as Error).message}`,
+      phase: 'progress'
+    })
+  }
+}
+
 async function waitForPrepared(
   token: string,
   siteId: string,
@@ -702,6 +841,7 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
     fnDir,
     draft = false,
     patch = false,
+    manifestCachePath,
     message,
     branch,
     concurrentUpload = DEFAULT_CONCURRENT_UPLOAD,
@@ -731,7 +871,18 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
       msg: 'Fetching existing deploy manifest...',
       phase: 'start'
     })
-    const existingFiles = await fetchSiteFiles(token, siteId, statusCb)
+    let existingFiles: Record<string, string> | undefined
+    if (manifestCachePath) {
+      existingFiles = await readManifestCache(
+        manifestCachePath,
+        token,
+        siteId,
+        statusCb
+      )
+    }
+    if (!existingFiles) {
+      existingFiles = await fetchSiteFiles(token, siteId, statusCb)
+    }
     let preserved = 0
     for (const [filePath, hash] of Object.entries(existingFiles)) {
       if (!(filePath in files)) {
@@ -829,6 +980,18 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
       remainingTimeout,
       statusCb
     )
+
+    // Only a production deploy becomes the site's published deploy, and only
+    // that manifest is what patch mode merges over on the next run.
+    if (manifestCachePath && !draft) {
+      await writeManifestCache(
+        manifestCachePath,
+        siteId,
+        finalDeploy.id,
+        files,
+        statusCb
+      )
+    }
 
     return {
       deployId: finalDeploy.id,
