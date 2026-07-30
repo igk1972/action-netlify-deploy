@@ -2076,9 +2076,9 @@ var require_dispatcher_base = __commonJS({
       }
       close(callback) {
         if (callback === void 0) {
-          return new Promise((resolve2, reject) => {
+          return new Promise((resolve3, reject) => {
             this.close((err2, data) => {
-              return err2 ? reject(err2) : resolve2(data);
+              return err2 ? reject(err2) : resolve3(data);
             });
           });
         }
@@ -2116,12 +2116,12 @@ var require_dispatcher_base = __commonJS({
           err2 = null;
         }
         if (callback === void 0) {
-          return new Promise((resolve2, reject) => {
+          return new Promise((resolve3, reject) => {
             this.destroy(err2, (err3, data) => {
               return err3 ? (
                 /* istanbul ignore next: should never error */
                 reject(err3)
-              ) : resolve2(data);
+              ) : resolve3(data);
             });
           });
         }
@@ -4388,8 +4388,8 @@ var require_util2 = __commonJS({
     function createDeferredPromise() {
       let res;
       let rej;
-      const promise = new Promise((resolve2, reject) => {
-        res = resolve2;
+      const promise = new Promise((resolve3, reject) => {
+        res = resolve3;
         rej = reject;
       });
       return { promise, resolve: res, reject: rej };
@@ -6530,12 +6530,12 @@ upgrade: ${upgrade}\r
           cb();
         }
       }
-      const waitForDrain = () => new Promise((resolve2, reject) => {
+      const waitForDrain = () => new Promise((resolve3, reject) => {
         assert(callback === null);
         if (socket[kError]) {
           reject(socket[kError]);
         } else {
-          callback = resolve2;
+          callback = resolve3;
         }
       });
       socket.on("close", onDrain).on("drain", onDrain);
@@ -7172,12 +7172,12 @@ var require_client_h2 = __commonJS({
           cb();
         }
       }
-      const waitForDrain = () => new Promise((resolve2, reject) => {
+      const waitForDrain = () => new Promise((resolve3, reject) => {
         assert(callback === null);
         if (socket[kError]) {
           reject(socket[kError]);
         } else {
-          callback = resolve2;
+          callback = resolve3;
         }
       });
       h2stream.on("close", onDrain).on("drain", onDrain);
@@ -7654,16 +7654,16 @@ var require_client = __commonJS({
         return this[kNeedDrain] < 2;
       }
       async [kClose]() {
-        return new Promise((resolve2) => {
+        return new Promise((resolve3) => {
           if (this[kSize]) {
-            this[kClosedResolve] = resolve2;
+            this[kClosedResolve] = resolve3;
           } else {
-            resolve2(null);
+            resolve3(null);
           }
         });
       }
       async [kDestroy](err2) {
-        return new Promise((resolve2) => {
+        return new Promise((resolve3) => {
           const requests = this[kQueue].splice(this[kPendingIdx]);
           for (let i = 0; i < requests.length; i++) {
             const request2 = requests[i];
@@ -7674,7 +7674,7 @@ var require_client = __commonJS({
               this[kClosedResolve]();
               this[kClosedResolve] = null;
             }
-            resolve2(null);
+            resolve3(null);
           };
           if (this[kHTTPContext]) {
             this[kHTTPContext].destroy(err2, callback);
@@ -7725,7 +7725,7 @@ var require_client = __commonJS({
         });
       }
       try {
-        const socket = await new Promise((resolve2, reject) => {
+        const socket = await new Promise((resolve3, reject) => {
           client[kConnector]({
             host,
             hostname,
@@ -7737,7 +7737,7 @@ var require_client = __commonJS({
             if (err2) {
               reject(err2);
             } else {
-              resolve2(socket2);
+              resolve3(socket2);
             }
           });
         });
@@ -8073,8 +8073,8 @@ var require_pool_base = __commonJS({
         if (this[kQueue].isEmpty()) {
           await Promise.all(this[kClients].map((c) => c.close()));
         } else {
-          await new Promise((resolve2) => {
-            this[kClosedResolve] = resolve2;
+          await new Promise((resolve3) => {
+            this[kClosedResolve] = resolve3;
           });
         }
       }
@@ -9289,7 +9289,7 @@ var require_readable = __commonJS({
         if (this._readableState.closeEmitted) {
           return null;
         }
-        return await new Promise((resolve2, reject) => {
+        return await new Promise((resolve3, reject) => {
           if (this[kContentLength] > limit) {
             this.destroy(new AbortError());
           }
@@ -9302,7 +9302,7 @@ var require_readable = __commonJS({
             if (signal?.aborted) {
               reject(signal.reason ?? new AbortError());
             } else {
-              resolve2(null);
+              resolve3(null);
             }
           }).on("error", noop3).on("data", function(chunk) {
             limit -= chunk.length;
@@ -9321,7 +9321,7 @@ var require_readable = __commonJS({
     }
     async function consume(stream, type) {
       assert(!stream[kConsume]);
-      return new Promise((resolve2, reject) => {
+      return new Promise((resolve3, reject) => {
         if (isUnusable(stream)) {
           const rState = stream._readableState;
           if (rState.destroyed && rState.closeEmitted === false) {
@@ -9338,7 +9338,7 @@ var require_readable = __commonJS({
             stream[kConsume] = {
               type,
               stream,
-              resolve: resolve2,
+              resolve: resolve3,
               reject,
               length: 0,
               body: []
@@ -9408,18 +9408,18 @@ var require_readable = __commonJS({
       return buffer;
     }
     function consumeEnd(consume2) {
-      const { type, body, resolve: resolve2, stream, length } = consume2;
+      const { type, body, resolve: resolve3, stream, length } = consume2;
       try {
         if (type === "text") {
-          resolve2(chunksDecode(body, length));
+          resolve3(chunksDecode(body, length));
         } else if (type === "json") {
-          resolve2(JSON.parse(chunksDecode(body, length)));
+          resolve3(JSON.parse(chunksDecode(body, length)));
         } else if (type === "arrayBuffer") {
-          resolve2(chunksConcat(body, length).buffer);
+          resolve3(chunksConcat(body, length).buffer);
         } else if (type === "blob") {
-          resolve2(new Blob(body, { type: stream[kContentType] }));
+          resolve3(new Blob(body, { type: stream[kContentType] }));
         } else if (type === "bytes") {
-          resolve2(chunksConcat(body, length));
+          resolve3(chunksConcat(body, length));
         }
         consumeFinish(consume2);
       } catch (err2) {
@@ -9676,9 +9676,9 @@ var require_api_request = __commonJS({
     };
     function request2(opts, callback) {
       if (callback === void 0) {
-        return new Promise((resolve2, reject) => {
+        return new Promise((resolve3, reject) => {
           request2.call(this, opts, (err2, data) => {
-            return err2 ? reject(err2) : resolve2(data);
+            return err2 ? reject(err2) : resolve3(data);
           });
         });
       }
@@ -9901,9 +9901,9 @@ var require_api_stream = __commonJS({
     };
     function stream(opts, factory, callback) {
       if (callback === void 0) {
-        return new Promise((resolve2, reject) => {
+        return new Promise((resolve3, reject) => {
           stream.call(this, opts, factory, (err2, data) => {
-            return err2 ? reject(err2) : resolve2(data);
+            return err2 ? reject(err2) : resolve3(data);
           });
         });
       }
@@ -10188,9 +10188,9 @@ var require_api_upgrade = __commonJS({
     };
     function upgrade(opts, callback) {
       if (callback === void 0) {
-        return new Promise((resolve2, reject) => {
+        return new Promise((resolve3, reject) => {
           upgrade.call(this, opts, (err2, data) => {
-            return err2 ? reject(err2) : resolve2(data);
+            return err2 ? reject(err2) : resolve3(data);
           });
         });
       }
@@ -10282,9 +10282,9 @@ var require_api_connect = __commonJS({
     };
     function connect(opts, callback) {
       if (callback === void 0) {
-        return new Promise((resolve2, reject) => {
+        return new Promise((resolve3, reject) => {
           connect.call(this, opts, (err2, data) => {
-            return err2 ? reject(err2) : resolve2(data);
+            return err2 ? reject(err2) : resolve3(data);
           });
         });
       }
@@ -14146,7 +14146,7 @@ var require_fetch = __commonJS({
       function dispatch({ body }) {
         const url = requestCurrentURL(request2);
         const agent = fetchParams.controller.dispatcher;
-        return new Promise((resolve2, reject) => agent.dispatch(
+        return new Promise((resolve3, reject) => agent.dispatch(
           {
             path: url.pathname + url.search,
             origin: url.origin,
@@ -14222,7 +14222,7 @@ var require_fetch = __commonJS({
                 }
               }
               const onError = this.onError.bind(this);
-              resolve2({
+              resolve3({
                 status,
                 statusText,
                 headersList,
@@ -14268,7 +14268,7 @@ var require_fetch = __commonJS({
               for (let i = 0; i < rawHeaders.length; i += 2) {
                 headersList.append(bufferToLowerCasedHeaderName(rawHeaders[i]), rawHeaders[i + 1].toString("latin1"), true);
               }
-              resolve2({
+              resolve3({
                 status,
                 statusText: STATUS_CODES[status],
                 headersList,
@@ -17907,8 +17907,8 @@ var require_util8 = __commonJS({
       return true;
     }
     function delay(ms) {
-      return new Promise((resolve2) => {
-        setTimeout(resolve2, ms).unref();
+      return new Promise((resolve3) => {
+        setTimeout(resolve3, ms).unref();
       });
     }
     module2.exports = {
@@ -18712,11 +18712,11 @@ var require_lib = __commonJS({
     })();
     var __awaiter3 = exports2 && exports2.__awaiter || function(thisArg, _arguments, P, generator) {
       function adopt(value) {
-        return value instanceof P ? value : new P(function(resolve2) {
-          resolve2(value);
+        return value instanceof P ? value : new P(function(resolve3) {
+          resolve3(value);
         });
       }
-      return new (P || (P = Promise))(function(resolve2, reject) {
+      return new (P || (P = Promise))(function(resolve3, reject) {
         function fulfilled(value) {
           try {
             step(generator.next(value));
@@ -18732,7 +18732,7 @@ var require_lib = __commonJS({
           }
         }
         function step(result) {
-          result.done ? resolve2(result.value) : adopt(result.value).then(fulfilled, rejected);
+          result.done ? resolve3(result.value) : adopt(result.value).then(fulfilled, rejected);
         }
         step((generator = generator.apply(thisArg, _arguments || [])).next());
       });
@@ -18819,26 +18819,26 @@ var require_lib = __commonJS({
       }
       readBody() {
         return __awaiter3(this, void 0, void 0, function* () {
-          return new Promise((resolve2) => __awaiter3(this, void 0, void 0, function* () {
+          return new Promise((resolve3) => __awaiter3(this, void 0, void 0, function* () {
             let output = Buffer.alloc(0);
             this.message.on("data", (chunk) => {
               output = Buffer.concat([output, chunk]);
             });
             this.message.on("end", () => {
-              resolve2(output.toString());
+              resolve3(output.toString());
             });
           }));
         });
       }
       readBodyBuffer() {
         return __awaiter3(this, void 0, void 0, function* () {
-          return new Promise((resolve2) => __awaiter3(this, void 0, void 0, function* () {
+          return new Promise((resolve3) => __awaiter3(this, void 0, void 0, function* () {
             const chunks = [];
             this.message.on("data", (chunk) => {
               chunks.push(chunk);
             });
             this.message.on("end", () => {
-              resolve2(Buffer.concat(chunks));
+              resolve3(Buffer.concat(chunks));
             });
           }));
         });
@@ -19046,14 +19046,14 @@ var require_lib = __commonJS({
        */
       requestRaw(info2, data) {
         return __awaiter3(this, void 0, void 0, function* () {
-          return new Promise((resolve2, reject) => {
+          return new Promise((resolve3, reject) => {
             function callbackForResult(err2, res) {
               if (err2) {
                 reject(err2);
               } else if (!res) {
                 reject(new Error("Unknown error"));
               } else {
-                resolve2(res);
+                resolve3(res);
               }
             }
             this.requestRawWithCallback(info2, data, callbackForResult);
@@ -19297,12 +19297,12 @@ var require_lib = __commonJS({
         return __awaiter3(this, void 0, void 0, function* () {
           retryNumber = Math.min(ExponentialBackoffCeiling, retryNumber);
           const ms = ExponentialBackoffTimeSlice * Math.pow(2, retryNumber);
-          return new Promise((resolve2) => setTimeout(() => resolve2(), ms));
+          return new Promise((resolve3) => setTimeout(() => resolve3(), ms));
         });
       }
       _processResponse(res, options) {
         return __awaiter3(this, void 0, void 0, function* () {
-          return new Promise((resolve2, reject) => __awaiter3(this, void 0, void 0, function* () {
+          return new Promise((resolve3, reject) => __awaiter3(this, void 0, void 0, function* () {
             const statusCode = res.message.statusCode || 0;
             const response = {
               statusCode,
@@ -19310,7 +19310,7 @@ var require_lib = __commonJS({
               headers: {}
             };
             if (statusCode === HttpCodes2.NotFound) {
-              resolve2(response);
+              resolve3(response);
             }
             function dateTimeDeserializer(key, value) {
               if (typeof value === "string") {
@@ -19349,7 +19349,7 @@ var require_lib = __commonJS({
               err2.result = response.result;
               reject(err2);
             } else {
-              resolve2(response);
+              resolve3(response);
             }
           }));
         });
@@ -19628,11 +19628,11 @@ var import_os = require("os");
 var import_fs = require("fs");
 var __awaiter = function(thisArg, _arguments, P, generator) {
   function adopt(value) {
-    return value instanceof P ? value : new P(function(resolve2) {
-      resolve2(value);
+    return value instanceof P ? value : new P(function(resolve3) {
+      resolve3(value);
     });
   }
-  return new (P || (P = Promise))(function(resolve2, reject) {
+  return new (P || (P = Promise))(function(resolve3, reject) {
     function fulfilled(value) {
       try {
         step(generator.next(value));
@@ -19648,7 +19648,7 @@ var __awaiter = function(thisArg, _arguments, P, generator) {
       }
     }
     function step(result) {
-      result.done ? resolve2(result.value) : adopt(result.value).then(fulfilled, rejected);
+      result.done ? resolve3(result.value) : adopt(result.value).then(fulfilled, rejected);
     }
     step((generator = generator.apply(thisArg, _arguments || [])).next());
   });
@@ -20017,11 +20017,11 @@ var httpClient = __toESM(require_lib(), 1);
 var import_undici2 = __toESM(require_undici(), 1);
 var __awaiter2 = function(thisArg, _arguments, P, generator) {
   function adopt(value) {
-    return value instanceof P ? value : new P(function(resolve2) {
-      resolve2(value);
+    return value instanceof P ? value : new P(function(resolve3) {
+      resolve3(value);
     });
   }
-  return new (P || (P = Promise))(function(resolve2, reject) {
+  return new (P || (P = Promise))(function(resolve3, reject) {
     function fulfilled(value) {
       try {
         step(generator.next(value));
@@ -20037,7 +20037,7 @@ var __awaiter2 = function(thisArg, _arguments, P, generator) {
       }
     }
     function step(result) {
-      result.done ? resolve2(result.value) : adopt(result.value).then(fulfilled, rejected);
+      result.done ? resolve3(result.value) : adopt(result.value).then(fulfilled, rejected);
     }
     step((generator = generator.apply(thisArg, _arguments || [])).next());
   });
@@ -23739,6 +23739,9 @@ var defaultInputs = {
   patchDeploy() {
     return getInput("patch-deploy") === "true";
   },
+  manifestCachePath() {
+    return getInput("manifest-cache-path") || void 0;
+  },
   concurrentUpload() {
     const val = Number.parseInt(getInput("concurrent-upload"), 10);
     return Number.isNaN(val) || val < 1 ? 5 : val;
@@ -24489,6 +24492,7 @@ var API_RETRY_STATUSES = [429, 502, 503];
 var API_MAX_RETRY = 3;
 var API_RETRY_DEFAULT_DELAY = 5e3;
 var MANIFEST_RETRY_DELAY = 12e4;
+var MANIFEST_CACHE_VERSION = 1;
 function shouldInclude(relativePath) {
   const parts = relativePath.split("/");
   for (const part of parts) {
@@ -24502,11 +24506,11 @@ function hashBuffer(data, algorithm) {
   return crypto2.createHash(algorithm).update(data).digest("hex");
 }
 async function hashFileStream(filepath) {
-  return new Promise((resolve2, reject) => {
+  return new Promise((resolve3, reject) => {
     const hash = crypto2.createHash("sha1");
     const stream = fs3.createReadStream(filepath);
     stream.on("data", (data) => hash.update(data));
-    stream.on("end", () => resolve2(hash.digest("hex")));
+    stream.on("end", () => resolve3(hash.digest("hex")));
     stream.on("error", reject);
   });
 }
@@ -24541,7 +24545,7 @@ async function collectFiles(dir, filter, statusCb = () => {
 async function runConcurrent(items, concurrency, fn) {
   let active = 0;
   let index = 0;
-  await new Promise((resolve2, reject) => {
+  await new Promise((resolve3, reject) => {
     function next() {
       while (active < concurrency && index < items.length) {
         const item = items[index++];
@@ -24552,10 +24556,10 @@ async function runConcurrent(items, concurrency, fn) {
         }).catch(reject);
       }
       if (active === 0 && index >= items.length) {
-        resolve2();
+        resolve3();
       }
     }
-    if (items.length === 0) resolve2();
+    if (items.length === 0) resolve3();
     else next();
   });
 }
@@ -24911,6 +24915,105 @@ async function fetchSiteFiles(token, siteId, statusCb = () => {
     await new Promise((r) => setTimeout(r, MANIFEST_RETRY_DELAY));
   }
 }
+function parseManifestCache(raw, siteId, deployId) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return void 0;
+  }
+  if (!parsed || typeof parsed !== "object") return void 0;
+  const cache = parsed;
+  if (cache.version !== MANIFEST_CACHE_VERSION) return void 0;
+  if (cache.siteId !== siteId || cache.deployId !== deployId) return void 0;
+  const files = cache.files;
+  if (!files || typeof files !== "object" || Array.isArray(files)) {
+    return void 0;
+  }
+  for (const hash of Object.values(files)) {
+    if (typeof hash !== "string") return void 0;
+  }
+  return files;
+}
+async function fetchPublishedDeployId(token, siteId, statusCb) {
+  try {
+    const site = await apiRequest(
+      token,
+      "GET",
+      `/sites/${siteId}`,
+      void 0,
+      false,
+      statusCb
+    );
+    return site?.published_deploy?.id;
+  } catch (err2) {
+    statusCb({
+      type: "patch",
+      msg: `Could not read the published deploy id (${err2.message}); ignoring the manifest cache`,
+      phase: "progress"
+    });
+    return void 0;
+  }
+}
+async function readManifestCache(cachePath, token, siteId, statusCb) {
+  let raw;
+  try {
+    raw = await fs3.promises.readFile(cachePath, "utf8");
+  } catch {
+    statusCb({
+      type: "patch",
+      msg: `No manifest cache at ${cachePath}; fetching from the API`,
+      phase: "progress"
+    });
+    return void 0;
+  }
+  const deployId = await fetchPublishedDeployId(token, siteId, statusCb);
+  if (!deployId) return void 0;
+  const files = parseManifestCache(raw, siteId, deployId);
+  if (!files) {
+    statusCb({
+      type: "patch",
+      msg: `Manifest cache at ${cachePath} does not match published deploy ${deployId}; fetching from the API`,
+      phase: "progress"
+    });
+    return void 0;
+  }
+  statusCb({
+    type: "patch",
+    msg: `Manifest cache hit for deploy ${deployId}: ${Object.keys(files).length} files`,
+    phase: "progress"
+  });
+  return files;
+}
+async function writeManifestCache(cachePath, siteId, deployId, files, statusCb) {
+  const cache = {
+    version: MANIFEST_CACHE_VERSION,
+    siteId,
+    deployId,
+    files
+  };
+  const tmpPath = `${cachePath}.tmp`;
+  try {
+    await fs3.promises.mkdir(path.dirname(path.resolve(cachePath)), {
+      recursive: true
+    });
+    await fs3.promises.writeFile(tmpPath, JSON.stringify(cache));
+    await fs3.promises.rename(tmpPath, cachePath);
+    statusCb({
+      type: "patch",
+      msg: `Cached manifest of deploy ${deployId} (${Object.keys(files).length} files) to ${cachePath}`,
+      phase: "progress"
+    });
+  } catch (err2) {
+    await fs3.promises.unlink(tmpPath).catch(() => {
+    });
+    statusCb({
+      type: "warning",
+      msg: `Failed to write the manifest cache to ${cachePath}: ${err2.message}`,
+      phase: "progress"
+    });
+  }
+}
 async function waitForPrepared(token, siteId, deployId, timeout, statusCb) {
   statusCb({
     type: "wait-for-prepared",
@@ -24971,6 +25074,7 @@ async function deploy(options) {
     fnDir,
     draft = false,
     patch = false,
+    manifestCachePath,
     message,
     branch,
     concurrentUpload = DEFAULT_CONCURRENT_UPLOAD,
@@ -24996,7 +25100,18 @@ async function deploy(options) {
       msg: "Fetching existing deploy manifest...",
       phase: "start"
     });
-    const existingFiles = await fetchSiteFiles(token, siteId, statusCb);
+    let existingFiles;
+    if (manifestCachePath) {
+      existingFiles = await readManifestCache(
+        manifestCachePath,
+        token,
+        siteId,
+        statusCb
+      );
+    }
+    if (!existingFiles) {
+      existingFiles = await fetchSiteFiles(token, siteId, statusCb);
+    }
     let preserved = 0;
     for (const [filePath, hash] of Object.entries(existingFiles)) {
       if (!(filePath in files)) {
@@ -25077,6 +25192,15 @@ async function deploy(options) {
       remainingTimeout,
       statusCb
     );
+    if (manifestCachePath && !draft) {
+      await writeManifestCache(
+        manifestCachePath,
+        siteId,
+        finalDeploy.id,
+        files,
+        statusCb
+      );
+    }
     return {
       deployId: finalDeploy.id,
       deploy: finalDeploy
@@ -25176,6 +25300,7 @@ async function run(inputs) {
         "patch-deploy on a non-production deploy: existing files are taken from the current production deploy, not this draft/branch."
       );
     }
+    const manifestCachePath = inputs.manifestCachePath();
     const result = await deploy({
       siteId,
       token: netlifyAuthToken,
@@ -25183,6 +25308,7 @@ async function run(inputs) {
       fnDir: functionsFolder,
       draft: !productionDeploy,
       patch: inputs.patchDeploy(),
+      manifestCachePath: manifestCachePath ? path2.resolve(process.cwd(), manifestCachePath) : void 0,
       message: deployMessage,
       branch: productionDeploy ? void 0 : alias,
       concurrentUpload: inputs.concurrentUpload(),
